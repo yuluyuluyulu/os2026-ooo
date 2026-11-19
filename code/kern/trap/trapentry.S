@@ -1,52 +1,48 @@
 #include <riscv.h>
-// Modern binutils uses stval for the CSR formerly called sbadaddr.
-#define sbadaddr stval
 
     .macro SAVE_ALL
+    .align 2
 
     csrw sscratch, sp
 
     addi sp, sp, -36 * REGBYTES
-    # save x registers
-    STORE x0, 0*REGBYTES(sp)
-    STORE x1, 1*REGBYTES(sp)
-    STORE x3, 3*REGBYTES(sp)
-    STORE x4, 4*REGBYTES(sp)
-    STORE x5, 5*REGBYTES(sp)
-    STORE x6, 6*REGBYTES(sp)
-    STORE x7, 7*REGBYTES(sp)
-    STORE x8, 8*REGBYTES(sp)
-    STORE x9, 9*REGBYTES(sp)
-    STORE x10, 10*REGBYTES(sp)
-    STORE x11, 11*REGBYTES(sp)
-    STORE x12, 12*REGBYTES(sp)
-    STORE x13, 13*REGBYTES(sp)
-    STORE x14, 14*REGBYTES(sp)
-    STORE x15, 15*REGBYTES(sp)
-    STORE x16, 16*REGBYTES(sp)
-    STORE x17, 17*REGBYTES(sp)
-    STORE x18, 18*REGBYTES(sp)
-    STORE x19, 19*REGBYTES(sp)
-    STORE x20, 20*REGBYTES(sp)
-    STORE x21, 21*REGBYTES(sp)
-    STORE x22, 22*REGBYTES(sp)
-    STORE x23, 23*REGBYTES(sp)
-    STORE x24, 24*REGBYTES(sp)
-    STORE x25, 25*REGBYTES(sp)
-    STORE x26, 26*REGBYTES(sp)
-    STORE x27, 27*REGBYTES(sp)
-    STORE x28, 28*REGBYTES(sp)
-    STORE x29, 29*REGBYTES(sp)
-    STORE x30, 30*REGBYTES(sp)
-    STORE x31, 31*REGBYTES(sp)
+    # save gprs
+    STORE  x1,1*REGBYTES(sp)
+    STORE  x3,3*REGBYTES(sp)
+    STORE  x4,4*REGBYTES(sp)
+    STORE  x5,5*REGBYTES(sp)
+    STORE  x6,6*REGBYTES(sp)
+    STORE  x7,7*REGBYTES(sp)
+    STORE  x8,8*REGBYTES(sp)
+    STORE  x9,9*REGBYTES(sp)
+    STORE  x10,10*REGBYTES(sp)
+    STORE  x11,11*REGBYTES(sp)
+    STORE  x12,12*REGBYTES(sp)
+    STORE  x13,13*REGBYTES(sp)
+    STORE  x14,14*REGBYTES(sp)
+    STORE  x15,15*REGBYTES(sp)
+    STORE  x16,16*REGBYTES(sp)
+    STORE  x17,17*REGBYTES(sp)
+    STORE  x18,18*REGBYTES(sp)
+    STORE  x19,19*REGBYTES(sp)
+    STORE  x20,20*REGBYTES(sp)
+    STORE  x21,21*REGBYTES(sp)
+    STORE  x22,22*REGBYTES(sp)
+    STORE  x23,23*REGBYTES(sp)
+    STORE  x24,24*REGBYTES(sp)
+    STORE  x25,25*REGBYTES(sp)
+    STORE  x26,26*REGBYTES(sp)
+    STORE  x27,27*REGBYTES(sp)
+    STORE  x28,28*REGBYTES(sp)
+    STORE  x29,29*REGBYTES(sp)
+    STORE  x30,30*REGBYTES(sp)
+    STORE  x31,31*REGBYTES(sp)
 
     # get sr, epc, badvaddr, cause
-    # Set sscratch register to 0, so that if a recursive exception
-    # occurs, the exception vector knows it came from the kernel
-    csrrw s0, sscratch, x0
+    csrr s0, sscratch
     csrr s1, sstatus
     csrr s2, sepc
-    csrr s3, sbadaddr
+    csrr s3, 0x143
     csrr s4, scause
 
     STORE s0, 2*REGBYTES(sp)
@@ -100,8 +96,8 @@
 
     .endm
 
+    .align 2
     .globl __alltraps
-    .align(2)
 __alltraps:
     SAVE_ALL
 
@@ -113,39 +109,11 @@ __alltraps:
     .globl __trapret
 __trapret:
     RESTORE_ALL
-    # return from supervisor call
+    # go back from supervisor call
     sret
 
-#ifdef LAB3_CHALLENGE
-    # Challenge uses a separate vector; the required SAVE_ALL stays unchanged.
-    .globl __user_alltraps
-    .align 2
-__user_alltraps:
-    csrrw sp, sscratch, sp
-    bnez sp, .Lfrom_user
-    csrrw sp, sscratch, sp
-    j __alltraps
-.Lfrom_user:
-    # Preserve user t0 and sp before SAVE_ALL overwrites sscratch.
-    addi sp, sp, -16
-    STORE t0, 0(sp)
-    csrr t0, sscratch
-    STORE t0, 8(sp)
-    LOAD t0, 0(sp)
-    SAVE_ALL
-    LOAD t0, (36*REGBYTES + 8)(sp)
-    STORE t0, 2*REGBYTES(sp)
-    mv a0, sp
-    jal trap
-    LOAD t0, 32*REGBYTES(sp)
-    andi t0, t0, SSTATUS_SPP
-    bnez t0, .Lreturn_kernel
-    la t0, user_trap_stack_top
-    csrw sscratch, t0
-    j .Luser_restore
-.Lreturn_kernel:
-    csrw sscratch, zero
-.Luser_restore:
-    RESTORE_ALL
-    sret
-#endif
+    .globl forkrets
+forkrets:
+    # set stack to this new process's trapframe
+    move sp, a0
+    j __trapret

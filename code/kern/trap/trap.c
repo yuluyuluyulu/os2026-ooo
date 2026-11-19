@@ -8,17 +8,12 @@
 #include <riscv.h>
 #include <stdio.h>
 #include <trap.h>
-#include <sbi.h>
-#ifdef LAB3_CHALLENGE
-#include <challenge.h>
-#endif
+#include <vmm.h>
 
 #define TICK_NUM 100
-#ifndef SHUTDOWN_AFTER
-#define SHUTDOWN_AFTER 10
-#endif
 
-static void print_ticks() {
+static void print_ticks()
+{
     cprintf("%d ticks\n", TICK_NUM);
 #ifdef DEBUG_GRADE
     cprintf("End of Test.\n");
@@ -28,22 +23,20 @@ static void print_ticks() {
 
 /* idt_init - initialize IDT to each of the entry points in kern/trap/vectors.S
  */
-void idt_init(void) {
-
+void idt_init(void)
+{
     extern void __alltraps(void);
-    /* Set sup0 scratch register to 0, indicating to exception vector
-       that we are presently executing in the kernel */
+    /* Set sscratch register to 0, indicating to exception vector that we are
+     * presently executing in the kernel */
     write_csr(sscratch, 0);
     /* Set the exception vector address */
     write_csr(stvec, &__alltraps);
+    /* Allow kernel to access user memory */
+    set_csr(sstatus, SSTATUS_SUM);
 }
 
-/* trap_in_kernel - test if trap happened in kernel */
-bool trap_in_kernel(struct trapframe *tf) {
-    return (tf->status & SSTATUS_SPP) != 0;
-}
-
-void print_trapframe(struct trapframe *tf) {
+void print_trapframe(struct trapframe *tf)
+{
     cprintf("trapframe at %p\n", tf);
     print_regs(&tf->gpr);
     cprintf("  status   0x%08x\n", tf->status);
@@ -52,7 +45,8 @@ void print_trapframe(struct trapframe *tf) {
     cprintf("  cause    0x%08x\n", tf->cause);
 }
 
-void print_regs(struct pushregs *gpr) {
+void print_regs(struct pushregs *gpr)
+{
     cprintf("  zero     0x%08x\n", gpr->zero);
     cprintf("  ra       0x%08x\n", gpr->ra);
     cprintf("  sp       0x%08x\n", gpr->sp);
@@ -87,6 +81,8 @@ void print_regs(struct pushregs *gpr) {
     cprintf("  t6       0x%08x\n", gpr->t6);
 }
 
+extern struct mm_struct *check_mm_struct;
+
 //lab3 function2 2414063
 void interrupt_handler(struct trapframe *tf) {
     uintptr_t cause = tf->cause & ~((uintptr_t)1 << (__riscv_xlen - 1));
@@ -94,16 +90,9 @@ void interrupt_handler(struct trapframe *tf) {
     case IRQ_S_TIMER:
         clock_set_next_event();
         ++ticks;
-#ifdef LAB3_CHALLENGE
-        challenge_timer_observe(tf);
-#endif
         if (ticks % TICK_NUM == 0) {
             print_ticks();
-            if (ticks / TICK_NUM >= SHUTDOWN_AFTER) {
-                cprintf("Timer shutdown: %lu ticks, %d reports\n",
-                        (unsigned long)ticks, SHUTDOWN_AFTER);
-                sbi_shutdown();
-            }
+
         }
         break;
     case IRQ_U_SOFT:
@@ -138,11 +127,6 @@ void interrupt_handler(struct trapframe *tf) {
 }
 
 void exception_handler(struct trapframe *tf) {
-#ifdef LAB3_CHALLENGE
-    if (challenge_exception(tf)) {
-        return;
-    }
-#endif
     switch (tf->cause) {
     case CAUSE_ILLEGAL_INSTRUCTION:
         cprintf("Illegal instruction at 0x%016lx\n", tf->epc);
@@ -160,15 +144,9 @@ void exception_handler(struct trapframe *tf) {
 }
 
 
-static inline void trap_dispatch(struct trapframe *tf) {
-    if ((intptr_t)tf->cause < 0) {
-        // interrupts
-        interrupt_handler(tf);
-    } else {
-        // exceptions
-        exception_handler(tf);
-    }
-}
+
+
+
 
 /* *
  * trap - handles or dispatches an exception/interrupt. if and when trap()
@@ -176,7 +154,17 @@ static inline void trap_dispatch(struct trapframe *tf) {
  * the code in kern/trap/trapentry.S restores the old CPU state saved in the
  * trapframe and then uses the iret instruction to return from the exception.
  * */
-void trap(struct trapframe *tf) {
+void trap(struct trapframe *tf)
+{
     // dispatch based on what type of trap occurred
-    trap_dispatch(tf);
+    if ((intptr_t)tf->cause < 0)
+    {
+        // interrupts
+        interrupt_handler(tf);
+    }
+    else
+    {
+        // exceptions
+        exception_handler(tf);
+    }
 }

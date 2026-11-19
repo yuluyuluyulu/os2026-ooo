@@ -1,13 +1,13 @@
-PROJ	:= lab3
+PROJ	:= lab4
 EMPTY	:=
 SPACE	:= $(EMPTY) $(EMPTY)
 SLASH	:= /
 
 V       := @
 
-#ifndef GCCPREFIX
+ifndef GCCPREFIX
 GCCPREFIX := riscv64-unknown-elf-
-#endif
+endif
 
 ifndef QEMU
 QEMU := qemu-system-riscv64
@@ -27,15 +27,17 @@ endif
 HOSTCC		:= gcc
 HOSTCFLAGS	:= -Wall -O2
 
-GDB		:= $(shell command -v $(GCCPREFIX)gdb 2>/dev/null || command -v gdb-multiarch 2>/dev/null || echo $(GCCPREFIX)gdb)
+GDB		:= $(GCCPREFIX)gdb
 
 CC		:= $(GCCPREFIX)gcc
-CFLAGS  := -mcmodel=medany -std=gnu99 -Wno-unused -Werror
-CFLAGS	+= -fno-builtin -Wall -O2 -nostdinc $(DEFS)
+CFLAGS  := -mcmodel=medany -O2 -std=gnu99 -Wno-unused
+CFLAGS	+= -fno-builtin -Wall -nostdinc $(DEFS)
 CFLAGS	+= -fno-stack-protector -ffunction-sections -fdata-sections
 CFLAGS	+= -g
-CFLAGS2 = $(CFLAGS) -D ucore_test
+# Optional compatibility flags used only by the bundled grading build.
+CFLAGS += $(GRADE_CFLAGS)
 CTYPE	:= c S
+
 LD      := $(GCCPREFIX)ld
 LDFLAGS	:= -m elf64lriscv
 LDFLAGS	+= -nostdlib --gc-sections
@@ -66,7 +68,6 @@ listf_cc = $(call listf,$(1),$(CTYPE))
 
 # for cc
 add_files_cc = $(call add_files,$(1),$(CC),$(CFLAGS) $(3),$(2),$(4))
-add_files_cc2 = $(call add_files,$(1),$(CC),$(CFLAGS2) $(3),$(2),$(4))
 create_target_cc = $(call create_target,$(1),$(2),$(3),$(CC),$(CFLAGS))
 
 # for hostcc
@@ -100,22 +101,25 @@ KINCLUDE	+= kern/debug/ \
 			   kern/driver/ \
 			   kern/trap/ \
 			   kern/mm/ \
-			   kern/arch/
+			   kern/sync/ \
+			   kern/fs/ \
+			   kern/process \
+			   kern/schedule
 
 KSRCDIR		+= kern/init \
 			   kern/libs \
 			   kern/debug \
 			   kern/driver \
 			   kern/trap \
-			   kern/mm
+			   kern/mm \
+			   kern/fs \
+			   kern/process \
+			   kern/schedule
 
 KCFLAGS		+= $(addprefix -I,$(KINCLUDE))
 
-ifeq ($(MAKECMDGOALS),test)
-$(call add_files_cc2,$(call listf_cc,$(KSRCDIR)),kernel,$(KCFLAGS))
-else
 $(call add_files_cc,$(call listf_cc,$(KSRCDIR)),kernel,$(KCFLAGS))
-endif
+
 KOBJS	= $(call read_packet,kernel libs)
 
 # create kernel target
@@ -135,6 +139,8 @@ $(call create_target,kernel)
 # create ucore.img
 UCOREIMG	:= $(call totarget,ucore.img)
 
+# $(UCOREIMG): $(kernel)
+#	cd ../../riscv-pk && rm -rf build && mkdir build && cd build && ../configure --prefix=$(RISCV) --host=riscv64-unknown-elf --with-payload=../../labcodes/$(PROJ)/$(kernel)  --disable-fp-emulation && make && cp bbl ../../labcodes/$(PROJ)/$(UCOREIMG)
 
 $(UCOREIMG): $(kernel)
 	$(OBJCOPY) $(kernel) --strip-all -O binary $@
@@ -161,28 +167,22 @@ endif
 TARGETS: $(TARGETS)
 
 .DEFAULT_GOAL := TARGETS
-.PHONY: qemu spike test selftest challenge-test challenge-qemu shutdown-test verify gdb-evidence
+
+.PHONY: qemu spike
+.PHONY: selftest gdb-evidence verify
+verify:
+	$(V)$(MAKE) $(MAKEOPTS) grade
+	$(V)$(MAKE) $(MAKEOPTS) selftest
+	$(V)$(MAKE) $(MAKEOPTS) gdb-evidence
+
+selftest:
+	$(V)python3 tools/test_runtime.py
+
 gdb-evidence:
 	$(V)python3 tools/gdb_evidence.py
 
-verify:
-	$(V)python3 tools/verify_lab3.py
-
-selftest:
-	$(V)python3 tools/test_runtime.py selftest
-
-challenge-test:
-	$(V)python3 tools/test_runtime.py challenge
-
-shutdown-test:
-	$(V)python3 tools/test_runtime.py shutdown
-
-challenge-qemu:
-	$(V)$(MAKE) $(MAKEOPTS) clean
-	$(V)$(MAKE) $(MAKEOPTS) DEFS="-DLAB3_SELFTEST -DLAB3_CHALLENGE"
-	$(V)$(QEMU) -machine virt -nographic -bios default -kernel $(UCOREIMG)
-
 qemu: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
+#	$(V)$(QEMU) -kernel $(UCOREIMG) -nographic
 	$(V)$(QEMU) \
 		-machine virt \
 		-nographic \
@@ -198,17 +198,11 @@ debug: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 		-s -S
 
 gdb:
-	$(GDB) \
+	riscv64-unknown-elf-gdb \
     -ex 'file bin/kernel' \
     -ex 'set arch riscv:rv64' \
     -ex 'target remote localhost:1234'
 
-test: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
-	$(V)$(QEMU) \
-		-machine virt \
-		-nographic \
-		-bios default \
-		-kernel $(UCOREIMG)
 spike: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 	$(V)$(SPIKE) $(UCOREIMG)
 
@@ -222,7 +216,7 @@ TOUCH_FILES		:= kern/trap/trap.c
 
 MAKEOPTS		:= --quiet --no-print-directory
 
-GRADE_TMP	:= /tmp/lab3_grade
+GRADE_TMP		:= /tmp/lab4_grade
 
 grade:
 	$(V)$(MAKE) $(MAKEOPTS) clean
@@ -230,7 +224,7 @@ grade:
 	$(V)$(MKDIR) $(GRADE_TMP)
 	$(V)tar -C . --exclude=.git --exclude=.vscode --exclude=vcs -cf - . | tar -C $(GRADE_TMP) -xf -
 	$(V)python3 tools/inject.py $(GRADE_TMP)
-	$(V)cd $(GRADE_TMP) && $(SH) tools/grade.sh
+	$(V)cd $(GRADE_TMP) && GRADE_CFLAGS=-Wno-error=incompatible-pointer-types $(SH) tools/grade.sh
 	$(V)$(RM) -rf $(GRADE_TMP)
 
 touch:
