@@ -1,14 +1,16 @@
-PROJ	:= lab4
+PROJ	:= lab5
 EMPTY	:=
 SPACE	:= $(EMPTY) $(EMPTY)
 SLASH	:= /
 
 V       := @
 
+# try to infer the correct GCCPREFX
 ifndef GCCPREFIX
 GCCPREFIX := riscv64-unknown-elf-
 endif
 
+# try to infer the correct QEMU
 ifndef QEMU
 QEMU := qemu-system-riscv64
 endif
@@ -24,6 +26,7 @@ endif
 .DELETE_ON_ERROR:
 
 # define compiler and flags
+
 HOSTCC		:= gcc
 HOSTCFLAGS	:= -Wall -O2
 
@@ -34,8 +37,9 @@ CFLAGS  := -mcmodel=medany -O2 -std=gnu99 -Wno-unused
 CFLAGS	+= -fno-builtin -Wall -nostdinc $(DEFS)
 CFLAGS	+= -fno-stack-protector -ffunction-sections -fdata-sections
 CFLAGS	+= -g
-# Optional compatibility flags used only by the bundled grading build.
-CFLAGS += $(GRADE_CFLAGS)
+ifeq ($(EAGER),1)
+CFLAGS  += -DLAB5_EAGER_FORK
+endif
 CTYPE	:= c S
 
 LD      := $(GCCPREFIX)ld
@@ -66,6 +70,8 @@ include tools/function.mk
 
 listf_cc = $(call listf,$(1),$(CTYPE))
 
+USER_PREFIX	:= __user_
+
 # for cc
 add_files_cc = $(call add_files,$(1),$(CC),$(CFLAGS) $(3),$(2),$(4))
 create_target_cc = $(call create_target,$(1),$(2),$(3),$(CC),$(CFLAGS))
@@ -79,6 +85,8 @@ objfile = $(call toobj,$(1))
 asmfile = $(call cgtype,$(call toobj,$(1)),o,asm)
 outfile = $(call cgtype,$(call toobj,$(1)),o,out)
 symfile = $(call cgtype,$(call toobj,$(1)),o,sym)
+filename = $(basename $(notdir $(1)))
+ubinfile = $(call outfile,$(addprefix $(USER_PREFIX),$(call filename,$(1))))
 
 # for match pattern
 match = $(shell echo $(2) | $(AWK) '{for(i=1;i<=NF;i++){if(match("$(1)","^"$$(i)"$$")){exit 1;}}}'; echo $$?)
@@ -95,16 +103,49 @@ LIBDIR	+= libs
 $(call add_files_cc,$(call listf_cc,$(LIBDIR)),libs,)
 
 # -------------------------------------------------------------------
+# user programs
+
+UINCLUDE	+= user/include/ \
+			   user/libs/
+
+USRCDIR		+= user
+
+ULIBDIR		+= user/libs
+
+UCFLAGS		+= $(addprefix -I,$(UINCLUDE))
+USER_BINS	:=
+
+$(call add_files_cc,$(call listf_cc,$(ULIBDIR)),ulibs,$(UCFLAGS))
+$(call add_files_cc,$(call listf_cc,$(USRCDIR)),uprog,$(UCFLAGS))
+
+UOBJS	:= $(call read_packet,ulibs libs)
+
+define uprog_ld
+__user_bin__ := $$(call ubinfile,$(1))
+USER_BINS += $$(__user_bin__)
+$$(__user_bin__): tools/user.ld
+$$(__user_bin__): $$(UOBJS)
+$$(__user_bin__): $(1) | $$$$(dir $$$$@)
+	$(V)$(LD) $(LDFLAGS) -T tools/user.ld -o $$@ $$(UOBJS) $(1)
+	@$(OBJDUMP) -S $$@ > $$(call cgtype,$$<,o,asm)
+	@$(OBJDUMP) -t $$@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$$$/d' > $$(call cgtype,$$<,o,sym)
+endef
+
+$(foreach p,$(call read_packet,uprog),$(eval $(call uprog_ld,$(p))))
+
+# -------------------------------------------------------------------
 # kernel
 
 KINCLUDE	+= kern/debug/ \
 			   kern/driver/ \
 			   kern/trap/ \
 			   kern/mm/ \
+			   kern/libs/ \
 			   kern/sync/ \
-			   kern/fs/ \
+			   kern/fs/    \
 			   kern/process \
-			   kern/schedule
+			   kern/schedule \
+			   kern/syscall
 
 KSRCDIR		+= kern/init \
 			   kern/libs \
@@ -112,9 +153,11 @@ KSRCDIR		+= kern/init \
 			   kern/driver \
 			   kern/trap \
 			   kern/mm \
-			   kern/fs \
+			   kern/sync \
+			   kern/fs    \
 			   kern/process \
-			   kern/schedule
+			   kern/schedule \
+			   kern/syscall
 
 KCFLAGS		+= $(addprefix -I,$(KINCLUDE))
 
@@ -127,15 +170,16 @@ kernel = $(call totarget,kernel)
 
 $(kernel): tools/kernel.ld
 
-$(kernel): $(KOBJS)
+$(kernel): $(KOBJS) $(USER_BINS)
 	@echo + ld $@
-	$(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS)
+	$(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BINS) --format=default
 	@$(OBJDUMP) -S $@ > $(call asmfile,kernel)
 	@$(OBJDUMP) -t $@ | $(SED) '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $(call symfile,kernel)
 
 $(call create_target,kernel)
 
 # -------------------------------------------------------------------
+
 # create ucore.img
 UCOREIMG	:= $(call totarget,ucore.img)
 
@@ -156,6 +200,8 @@ IGNORE_ALLDEPS	= clean \
 				  grade \
 				  touch \
 				  print-.+ \
+				  run-.+ \
+				  build-.+ \
 				  handin
 
 ifeq ($(call match,$(MAKECMDGOALS),$(IGNORE_ALLDEPS)),0)
@@ -168,19 +214,9 @@ TARGETS: $(TARGETS)
 
 .DEFAULT_GOAL := TARGETS
 
+QEMUOPTS = -hda $(UCOREIMG) -drive file=$(SWAPIMG),media=disk,cache=writeback
+
 .PHONY: qemu spike
-.PHONY: selftest gdb-evidence verify
-verify:
-	$(V)$(MAKE) $(MAKEOPTS) grade
-	$(V)$(MAKE) $(MAKEOPTS) selftest
-	$(V)$(MAKE) $(MAKEOPTS) gdb-evidence
-
-selftest:
-	$(V)python3 tools/test_runtime.py
-
-gdb-evidence:
-	$(V)python3 tools/gdb_evidence.py
-
 qemu: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 #	$(V)$(QEMU) -kernel $(UCOREIMG) -nographic
 	$(V)$(QEMU) \
@@ -198,13 +234,25 @@ debug: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 		-s -S
 
 gdb:
-	riscv64-unknown-elf-gdb \
+	$(GDB) \
     -ex 'file bin/kernel' \
     -ex 'set arch riscv:rv64' \
     -ex 'target remote localhost:1234'
 
-spike: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
+spike: $(UCOREIMG)
 	$(V)$(SPIKE) $(UCOREIMG)
+
+RUN_PREFIX	:= _binary_$(OBJDIR)_$(USER_PREFIX)
+MAKEOPTS	:= --quiet --no-print-directory
+
+run-%: build-%
+	$(V)$(SPIKE) $(UCOREIMG)
+
+run-nox-%: build-%
+	$(V)$(QEMU) -serial mon:stdio $(QEMUOPTS) -nographic
+
+build-%: touch
+	$(V)$(MAKE) $(MAKEOPTS) "DEFS+=-DTEST=$* -DTESTSTART=$(RUN_PREFIX)$*_out_start -DTESTSIZE=$(RUN_PREFIX)$*_out_size"
 
 .PHONY: grade touch
 
@@ -212,11 +260,11 @@ GRADE_GDB_IN	:= .gdb.in
 GRADE_QEMU_OUT	:= .qemu.out
 HANDIN			:= proj$(PROJ)-handin.tar.gz
 
-TOUCH_FILES		:= kern/trap/trap.c
+TOUCH_FILES		:= kern/process/proc.c
 
 MAKEOPTS		:= --quiet --no-print-directory
 
-GRADE_TMP		:= /tmp/lab4_grade
+GRADE_TMP	:= /tmp/lab5_grade
 
 grade:
 	$(V)$(MAKE) $(MAKEOPTS) clean
@@ -224,7 +272,7 @@ grade:
 	$(V)$(MKDIR) $(GRADE_TMP)
 	$(V)tar -C . --exclude=.git --exclude=.vscode --exclude=vcs -cf - . | tar -C $(GRADE_TMP) -xf -
 	$(V)python3 tools/inject.py $(GRADE_TMP)
-	$(V)cd $(GRADE_TMP) && GRADE_CFLAGS=-Wno-error=incompatible-pointer-types $(SH) tools/grade.sh
+	$(V)cd $(GRADE_TMP) && $(SH) tools/grade.sh
 	$(V)$(RM) -rf $(GRADE_TMP)
 
 touch:
@@ -252,5 +300,5 @@ tags:
 	@echo TAGS ALL
 	$(V)rm -f cscope.files cscope.in.out cscope.out cscope.po.out tags
 	$(V)find . -type f -name "*.[chS]" >cscope.files
-	$(V)cscope -bq
+	$(V)cscope -bq 
 	$(V)ctags -L cscope.files

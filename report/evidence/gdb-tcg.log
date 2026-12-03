@@ -1,0 +1,30 @@
+Selected TCG blocks from the same dual-GDB run.
+
+IN: 
+Priv: 0; Virt: 0
+0x0000000000800074:  00000073          ecall           
+
+OP:
+ ld_i32 tmp1,env,$0xfffffffffffffff0
+ brcond_i32 tmp1,$0x0,lt,$L0
+
+ ---- 0000000000800074
+ mov_i64 pc,$0x800074
+ call raise_exception,$0x8,$0,env,$0x8
+ set_label $L0
+ exit_tb $0x793a933bc043
+
+----------------
+IN: 
+Priv: 1; Virt: 0
+0xffffffffc0200e82:  10200073          sret            
+
+OP:
+ ld_i32 tmp1,env,$0xfffffffffffffff0
+ brcond_i32 tmp1,$0x0,lt,$L0
+
+ ---- ffffffffc0200e82
+ call sret,$0x0,$1,pc,env
+ exit_tb $0x0
+ set_label $L0
+ exit_tb $0x793a933bc043

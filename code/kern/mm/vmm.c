@@ -34,32 +34,8 @@
      void check_pgfault(void);
 */
 
-// szx func : print_vma and print_mm
-void print_vma(char *name, struct vma_struct *vma)
-{
-    cprintf("-- %s print_vma --\n", name);
-    cprintf("   mm_struct: %p\n", vma->vm_mm);
-    cprintf("   vm_start,vm_end: %x,%x\n", vma->vm_start, vma->vm_end);
-    cprintf("   vm_flags: %x\n", vma->vm_flags);
-    cprintf("   list_entry_t: %p\n", &vma->list_link);
-}
-
-void print_mm(char *name, struct mm_struct *mm)
-{
-    cprintf("-- %s print_mm --\n", name);
-    cprintf("   mmap_list: %p\n", &mm->mmap_list);
-    cprintf("   map_count: %d\n", mm->map_count);
-    list_entry_t *list = &mm->mmap_list;
-    for (int i = 0; i < mm->map_count; i++)
-    {
-        list = list_next(list);
-        print_vma(name, le2vma(list, list_link));
-    }
-}
-
 static void check_vmm(void);
 static void check_vma_struct(void);
-static void check_pgfault(void);
 
 // mm_create -  alloc a mm_struct & initialize it.
 struct mm_struct *
@@ -73,7 +49,11 @@ mm_create(void)
         mm->mmap_cache = NULL;
         mm->pgdir = NULL;
         mm->map_count = 0;
+
         mm->sm_priv = NULL;
+
+        set_mm_count(mm, 0);
+        lock_init(&(mm->mm_lock));
     }
     return mm;
 }
@@ -175,6 +155,7 @@ void insert_vma_struct(struct mm_struct *mm, struct vma_struct *vma)
 // mm_destroy - free mm and mm internal fields
 void mm_destroy(struct mm_struct *mm)
 {
+    assert(mm_count(mm) == 0);
 
     list_entry_t *list = &(mm->mmap_list), *le;
     while ((le = list_next(list)) != list)
@@ -184,6 +165,144 @@ void mm_destroy(struct mm_struct *mm)
     }
     kfree(mm); // kfree mm
     mm = NULL;
+}
+
+int mm_map(struct mm_struct *mm, uintptr_t addr, size_t len, uint32_t vm_flags,
+           struct vma_struct **vma_store)
+{
+    if (len == 0 || addr >= USERTOP || len > USERTOP - addr) {
+        return -E_INVAL;
+    }
+    uintptr_t start = ROUNDDOWN(addr, PGSIZE), end = ROUNDUP(addr + len, PGSIZE);
+    if (!USER_ACCESS(start, end))
+    {
+        return -E_INVAL;
+    }
+
+    assert(mm != NULL);
+
+    list_entry_t *head = &mm->mmap_list;
+    for (list_entry_t *le = list_next(head); le != head; le = list_next(le)) {
+        struct vma_struct *vma = le2vma(le, list_link);
+        if (end <= vma->vm_start) {
+            break;
+        }
+        if (start < vma->vm_end) {
+            return -E_INVAL;
+        }
+    }
+    struct vma_struct *vma = vma_create(start, end, vm_flags);
+    if (vma == NULL) {
+        return -E_NO_MEM;
+    }
+    insert_vma_struct(mm, vma);
+    if (vma_store != NULL) {
+        *vma_store = vma;
+    }
+    return 0;
+}
+
+// lab5 function3 2414063
+int dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    list_entry_t *head = &from->mmap_list;
+    for (list_entry_t *le = list_next(head); le != head; le = list_next(le)) {
+        struct vma_struct *src = le2vma(le, list_link);
+        struct vma_struct *dst = vma_create(src->vm_start, src->vm_end, src->vm_flags);
+        if (dst == NULL) {
+            return -E_NO_MEM;
+        }
+        insert_vma_struct(to, dst);
+#ifdef LAB5_EAGER_FORK
+        bool share = 0;
+#else
+        bool share = 1;
+#endif
+        int ret = copy_range(to->pgdir, from->pgdir, src->vm_start, src->vm_end, share);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+    return 0;
+}
+
+/* Single-hart Lab 5 never schedules out of this PTE/refcount update. */
+int resolve_cow(struct mm_struct *mm, uintptr_t addr)
+{
+    struct vma_struct *vma = find_vma(mm, addr);
+    if (vma == NULL || !(vma->vm_flags & VM_WRITE)) {
+        return -E_FAULT;
+    }
+    addr = ROUNDDOWN(addr, PGSIZE);
+    pte_t *pte = get_pte(mm->pgdir, addr, 0);
+    if (pte == NULL || (*pte & (PTE_V | PTE_U | PTE_COW | PTE_W)) !=
+                       (PTE_V | PTE_U | PTE_COW)) {
+        return -E_FAULT;
+    }
+
+    struct Page *source = pte2page(*pte);
+    if (page_ref(source) == 1) {
+        *pte = (*pte & ~PTE_COW) | PTE_W;
+        tlb_invalidate(mm->pgdir, addr);
+        return 0;
+    }
+
+    struct Page *copy = alloc_page();
+    if (copy == NULL) {
+        return -E_NO_MEM;
+    }
+    memcpy(page2kva(copy), page2kva(source), PGSIZE);
+    uint32_t perm = (*pte & (PTE_U | PTE_R | PTE_X)) | PTE_W;
+    int ret = page_insert(mm->pgdir, copy, addr, perm);
+    if (ret != 0) {
+        free_page(copy);
+    }
+    return ret;
+}
+
+void exit_mmap(struct mm_struct *mm)
+{
+    assert(mm != NULL && mm_count(mm) == 0);
+    pde_t *pgdir = mm->pgdir;
+    list_entry_t *list = &(mm->mmap_list), *le = list;
+    while ((le = list_next(le)) != list)
+    {
+        struct vma_struct *vma = le2vma(le, list_link);
+        unmap_range(pgdir, vma->vm_start, vma->vm_end);
+    }
+    while ((le = list_next(le)) != list)
+    {
+        struct vma_struct *vma = le2vma(le, list_link);
+        exit_range(pgdir, vma->vm_start, vma->vm_end);
+    }
+}
+
+bool copy_from_user(struct mm_struct *mm, void *dst, const void *src, size_t len, bool writable)
+{
+    if (!user_mem_check(mm, (uintptr_t)src, len, writable))
+    {
+        return 0;
+    }
+    memcpy(dst, src, len);
+    return 1;
+}
+
+bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
+{
+    if (!user_mem_check(mm, (uintptr_t)dst, len, 1)) {
+        return 0;
+    }
+    if (mm != NULL) {
+        uintptr_t end = (uintptr_t)dst + len;
+        for (uintptr_t va = ROUNDDOWN((uintptr_t)dst, PGSIZE); va < end; va += PGSIZE) {
+            pte_t *pte = get_pte(mm->pgdir, va, 0);
+            if ((*pte & PTE_COW) && resolve_cow(mm, va) != 0) {
+                return 0;
+            }
+        }
+    }
+    memcpy(dst, src, len);
+    return 1;
 }
 
 // vmm_init - initialize virtual memory management
@@ -197,6 +316,8 @@ void vmm_init(void)
 static void
 check_vmm(void)
 {
+    // size_t nr_free_pages_store = nr_free_pages();
+
     check_vma_struct();
     // check_pgfault();
 
@@ -206,6 +327,8 @@ check_vmm(void)
 static void
 check_vma_struct(void)
 {
+    // size_t nr_free_pages_store = nr_free_pages();
+
     struct mm_struct *mm = mm_create();
     assert(mm != NULL);
 
@@ -266,4 +389,26 @@ check_vma_struct(void)
     mm_destroy(mm);
 
     cprintf("check_vma_struct() succeeded!\n");
+}
+bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write)
+{
+    uintptr_t end = addr + len;
+    if (mm == NULL) {
+        return KERN_ACCESS(addr, end);
+    }
+    if (!USER_ACCESS(addr, end)) {
+        return 0;
+    }
+    for (uintptr_t va = addr; va < end; va = ROUNDDOWN(va, PGSIZE) + PGSIZE) {
+        struct vma_struct *vma = find_vma(mm, va);
+        if (vma == NULL || !(vma->vm_flags & (write ? VM_WRITE : VM_READ))) {
+            return 0;
+        }
+        pte_t *pte = get_pte(mm->pgdir, va, 0);
+        if (pte == NULL || (*pte & (PTE_V | PTE_U)) != (PTE_V | PTE_U) ||
+            !(*pte & (write ? (PTE_W | PTE_COW) : PTE_R))) {
+            return 0;
+        }
+    }
+    return 1;
 }

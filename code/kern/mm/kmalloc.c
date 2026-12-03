@@ -93,6 +93,7 @@ static inline void __slob_free_pages(unsigned long kva, int order)
 }
 
 static void slob_free(void *b, int size);
+static size_t slab_pages, live_small_units;
 
 static void *slob_alloc(size_t size, gfp_t gfp, int align)
 {
@@ -134,6 +135,7 @@ static void *slob_alloc(size_t size, gfp_t gfp, int align)
 			}
 
 			slobfree = prev;
+			live_small_units += units;
 			spin_unlock_irqrestore(&slob_lock, flags);
 			return cur;
 		}
@@ -168,6 +170,11 @@ static void slob_free(void *block, int size)
 
 	/* Find reinsertion point */
 	spin_lock_irqsave(&slob_lock, flags);
+	if (size == PAGE_SIZE) {
+		slab_pages++;
+	} else {
+		live_small_units -= b->units;
+	}
 	for (cur = slobfree; !(b > cur && b < cur->next); cur = cur->next)
 		if (cur >= cur->next && (b > cur || b < cur->next))
 			break;
@@ -206,15 +213,14 @@ kmalloc_init(void)
 }
 
 size_t
-slob_allocated(void)
-{
-	return 0;
-}
-
-size_t
 kallocated(void)
 {
-	return slob_allocated();
+	return live_small_units * SLOB_UNIT;
+}
+
+size_t kmalloc_slab_pages(void)
+{
+    return slab_pages;
 }
 
 static int find_order(int size)
