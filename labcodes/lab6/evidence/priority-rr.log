@@ -1,0 +1,97 @@
+
+OpenSBI v1.0
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name             : riscv-virtio,qemu
+Platform Features         : medeleg
+Platform HART Count       : 1
+Platform IPI Device       : aclint-mswi
+Platform Timer Device     : aclint-mtimer @ 10000000Hz
+Platform Console Device   : uart8250
+Platform HSM Device       : ---
+Platform Reboot Device    : sifive_test
+Platform Shutdown Device  : sifive_test
+Firmware Base             : 0x80000000
+Firmware Size             : 252 KB
+Runtime SBI Version       : 0.3
+
+Domain0 Name              : root
+Domain0 Boot HART         : 0
+Domain0 HARTs             : 0*
+Domain0 Region00          : 0x0000000002000000-0x000000000200ffff (I)
+Domain0 Region01          : 0x0000000080000000-0x000000008003ffff ()
+Domain0 Region02          : 0x0000000000000000-0xffffffffffffffff (R,W,X)
+Domain0 Next Address      : 0x0000000080200000
+Domain0 Next Arg1         : 0x0000000087000000
+Domain0 Next Mode         : S-mode
+Domain0 SysReset          : yes
+
+Boot HART ID              : 0
+Boot HART Domain          : root
+Boot HART ISA             : rv64imafdcsuh
+Boot HART Features        : scounteren,mcounteren,time
+Boot HART PMP Count       : 16
+Boot HART PMP Granularity : 4
+Boot HART PMP Address Bits: 54
+Boot HART MHPM Count      : 0
+Boot HART MIDELEG         : 0x0000000000001666
+Boot HART MEDELEG         : 0x0000000000f0b509
+(THU.CST) os is loading ...
+
+Special kernel symbols:
+  entry  0xc020004e (virtual)
+  etext  0xc0205d0c (virtual)
+  edata  0xc02bbc30 (virtual)
+  end    0xc02c0138 (virtual)
+Kernel executable memory footprint: 769KB
+DTB Init
+HartID: 0
+DTB Address: 0x87000000
+Physical Memory from DTB:
+  Base: 0x0000000080000000
+  Size: 0x0000000008000000 (128 MB)
+  End:  0x0000000087ffffff
+DTB init completed
+memory management: default_pmm_manager
+physical memory: 0x0000000080000000 - 0x0000000088000000
+free memory:     0x00000000804c1000 - 0x0000000088000000 (31551 pages)
+check_alloc_page() succeeded!
+check_pgdir() succeeded!
+check_boot_pgdir() succeeded!
+use SLOB allocator
+kmalloc_init() succeeded!
+check_vma_struct() succeeded!
+check_vmm() succeeded.
+sched class: RR_scheduler
+++ setup timer interrupts
+kernel_execve: pid = 2, name = "priority".
+set priority to 6
+main: fork ok,now need to wait pids.
+set priority to 1
+set priority to 2
+set priority to 3
+set priority to 4
+set priority to 5
+100 ticks
+100 ticks
+child pid 7, acc 816000, time 2010
+child pid 3, acc 868000, time 2010
+child pid 4, acc 880000, time 2020
+child pid 5, acc 892000, time 2030
+child pid 6, acc 884000, time 2040
+main: pid 3, acc 868000, time 2050
+main: pid 4, acc 880000, time 2060
+main: pid 5, acc 892000, time 2060
+main: pid 6, acc 884000, time 2070
+main: pid 7, acc 816000, time 2080
+main: wait pids over
+sched result: 1 1 1 1 1
+all user-mode processes have quit.
+init check memory pass.

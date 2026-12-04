@@ -1,0 +1,6 @@
+/bin/
+/obj/
+/.gdb.in
+/.qemu*.out
+/challenge.md
+__pycache__/
