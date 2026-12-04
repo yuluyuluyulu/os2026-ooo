@@ -87,7 +87,7 @@ void switch_to(struct context *from, struct context *to);
 static int user_main(void *arg);
 static int init_main(void *arg);
 
-//lab5 function2 2414063 update alloc_proc
+//lab5 function2 2412930 update alloc_proc
 static struct proc_struct *alloc_proc(void)
 {
     struct proc_struct *proc = kmalloc(sizeof(*proc));
@@ -244,7 +244,7 @@ find_proc(int pid)
     return NULL;
 }
 
-//lab5 function2 2414063 update kernel_thread
+//lab5 function2 2412930 update kernel_thread
 int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
 {
     struct trapframe tf;
@@ -386,7 +386,7 @@ bad_proc:
     return ret;
 }
 
-//lab5 function2 2414063
+//lab5 function2 2412930
 static int load_icode(const unsigned char *binary, size_t size, struct mm_struct **result,
                       uintptr_t *entry)
 {
@@ -573,7 +573,7 @@ int do_wait(int pid, int *code_store)
     }
 }
 
-//lab5 function4 2412763
+//lab5 function4 2414063
 int do_exit(int error_code)
 {
     assert(current != idleproc && current != initproc);
@@ -663,7 +663,7 @@ int do_kill(int pid)
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
-//lab5 function2 2414063
+//lab5 function2 2412930
 static __attribute__((noinline)) int
 kernel_execve(const char *name, size_t len, unsigned char *binary, size_t size)
 {

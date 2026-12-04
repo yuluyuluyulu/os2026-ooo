@@ -58,11 +58,38 @@
 
 COW 缺页成功后保留原 `epc`，由 CPU 重试 store。`copy_to_user` 根据 VMA 与实际 PTE 检查全部目标页，先解除 COW 再写入。内存不足时，用户 store 失败会终止当前进程，系统调用写回失败向调用者报告错误。fork 中途失败可能留下父进程的独占 COW 映射，下一次写入即可恢复该页的 W 位。实验在单 hart、内核执行 COW 页表更新时不调度的条件下成立。多核扩展需要页表锁、并发引用管理和跨 hart TLB shootdown。
 
+### 实现路径
+
+1. **fork 时共享。** `do_fork → copy_mm → dup_mmap → copy_range` 为子进程建立独立页表。原本可写的用户页继续使用同一个物理页，父子 PTE 都清除 W 并设置 `PTE_COW`。子映射增加物理页引用计数，`sfence.vma` 让父进程此前缓存的可写翻译失效。
+2. **首次写入时处理缺页。** `exception_handler` 将用户态 store page fault 的地址 `stval` 交给 `resolve_cow`。它先确认 VMA 可写、叶子 PTE 是有效的用户 COW 映射，再检查物理页引用计数。引用大于 1 时复制 4 KiB，替换当前进程的映射，其他进程仍指向旧页。引用等于 1 时就地恢复 W。处理成功后保留原 `epc`，重试刚才的 store。
+3. **内核写回遵守相同规则。** `do_wait` 通过 `copy_to_user` 写回退出码。该函数先检查目标范围内的所有页，逐页处理 COW，再执行 `memcpy`。写回成功后，`do_wait` 才摘除并回收子进程，因此指针无效时父进程可以换一个合法地址再次等待。
+4. **退出时释放引用。** `exit_mmap → unmap_range` 删除叶子映射并减少物理页引用，最后一个引用释放该页。fork 中途失败也通过解除子进程已建立的映射归还引用。
+
 ### Dirty COW 分析与防御回归
 
-Dirty COW（CVE-2016-5195）是 Linux 在 COW 与涉及用户页面引用的路径之间发生竞态，导致写入落到原本只读的映射所对应的共享页。Lab 5 的页由内核静态 ELF 装载路径建立，框架没有 Linux 文件页缓存、`get_user_pages` 和相应的多线程地址空间变更接口。这里用只读页写回拒绝及跨进程隔离断言验证相同的权限原则。写入方必须确认 VMA 可写，只有带显式 COW 标记的 PTE 才能转为私有可写映射，内核写回也遵守同样的转换规则。[CVE-2016-5195](https://nvd.nist.gov/vuln/detail/cve-2016-5195)
+Dirty COW（CVE-2016-5195）涉及 Linux 的 COW 路径与页面引用操作之间的竞态，破坏了只读映射的写权限约束。本实验据此检验两条规则。**原生只读页**的 VMA 缺少写权限，PTE 也没有 `PTE_COW`，内核写回必须拒绝。**逻辑上可写的 COW 页**可以接收合法写入，但写入方必须先取得私有可写映射，其他进程仍应看到原值。下面的 `waitpid` 测试分别检验这两条规则。[CVE-2016-5195](https://nvd.nist.gov/vuln/detail/cve-2016-5195)
 
-`user/cow.c` 覆盖父子两个方向的写入隔离、对只读区的 `waitpid` 写回拒绝、`waitpid` 写回时旁观子进程保留原页内容，以及独占 COW 恢复写权限。日志显示数据页标志由 `0x113` 变为 `0x17`，分别代表含 COW 的用户只读页和可写用户页。测试还检查无效 ELF 的 `exec` 失败后原程序继续运行，退出后内核通过资源基线检查。[COW 串口日志](evidence/cow.log)
+### 运行示例与结果
+
+在本地 `lab5/` 或 GitHub 分支的 `code/` 目录运行：
+
+```bash
+make clean
+make build-cow
+make qemu
+```
+
+`make build-cow` 将 `user/cow.c` 编译为用户 ELF 并选作启动程序。`make qemu` 启动内核并运行该用户程序。看到 `cow pass.` 和 `init check memory pass.` 后，可按 `Ctrl+A`，再按 `X` 退出 QEMU。
+
+| 测试动作 | 预期和实测结果 |
+| --- | --- |
+| 子进程把 `child_writes` 从 11 改成 31，然后以 31 退出 | 父进程拿到退出码 31，自己读到的 `child_writes` 仍是 11 |
+| 把原生只读变量地址作为 `waitpid` 的退出码缓冲区 | 返回 `-E_INVAL`，原值仍是 71。改用可写的 `status_slot` 可成功领取退出码 |
+| 父进程把退出码 37 写回仍被旁观子进程共享的 `status_slot` 页 | 父进程读到 37，旁观子进程反复检查自己的值仍为 -1，直到被终止 |
+| 其他引用释放后，父进程写入独占 COW 页 | 写前 PTE 标志为 `0x113`，含有效、可读、用户访问和 COW 位。写后变为 `0x17`，COW 位清除、W 位置位。实现通过引用计数为 1 的分支复用原页 |
+| 再次 fork 后，父进程将 `parent_writes` 从 53 改为 59 | 父进程读到 59，子进程仍以 53 退出 |
+
+测试还验证无效 ELF 的 `exec` 返回错误后原程序能继续执行，以及所有用户进程退出后资源基线检查通过。[COW 串口日志](evidence/cow.log)
 
 ### COW 验证截图
 
