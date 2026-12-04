@@ -4,7 +4,7 @@
 | --- | --- |
 | 小组成员 | 2412930 林永圣、2414063 尹天宇、2412763 王泽鼎 |
 | 环境 | WSL Ubuntu 22.04、GCC 15.1.0（RV64）、QEMU 7.0.0 virt、OpenSBI 1.0、单 hart |
-| 相关材料 | [统一提示词](prompt.md)、[运行与截图步骤](screenshot-steps.md) |
+| 相关材料 | [统一提示词](prompt.md)、[运行与截图步骤](../code/screenshot-steps.md) |
 
 ## 1. 实验主线
 
@@ -37,7 +37,7 @@
 
 ### 启动与回收截图
 
-![exit 测试的启动、等待和回收输出](evidence/screenshots/02-exit.png)
+![exit 测试的启动、等待和回收输出](image/02-exit.png)
 
 *图 1　默认程序 exit 由 PID 2 启动，父进程等待 PID 3 成功。最后出现 `exit pass.` 和 `init check memory pass.`。*
 
@@ -89,15 +89,15 @@ make qemu
 | 其他引用释放后，父进程写入独占 COW 页 | 写前 PTE 标志为 `0x113`，含有效、可读、用户访问和 COW 位。写后变为 `0x17`，COW 位清除、W 位置位。实现通过引用计数为 1 的分支复用原页 |
 | 再次 fork 后，父进程将 `parent_writes` 从 53 改为 59 | 父进程读到 59，子进程仍以 53 退出 |
 
-测试还验证无效 ELF 的 `exec` 返回错误后原程序能继续执行，以及所有用户进程退出后资源基线检查通过。[COW 串口日志](evidence/cow.log)
+测试还验证无效 ELF 的 `exec` 返回错误后原程序能继续执行，以及所有用户进程退出后资源基线检查通过。[COW 串口日志](../code/evidence/cow.log)
 
 ### COW 验证截图
 
-![子进程写入隔离、只读页拒写和内核写回隔离](evidence/screenshots/03-cow-isolation.png)
+![子进程写入隔离、只读页拒写和内核写回隔离](image/03-cow-isolation.png)
 
 *图 2　子进程写入保留了父进程原值，`waitpid` 拒绝向只读页写回。合法写回也保留了旁观子进程所见的原值。*
 
-![独占 COW 页写入前后的页表映射和回收结果](evidence/screenshots/04-cow-permissions.png)
+![独占 COW 页写入前后的页表映射和回收结果](image/04-cow-permissions.png)
 
 *图 3　虚拟页 `0x803000–0x804000` 的 PTE 标志从 `0x113` 变为 `0x17`。末尾显示父进程写入隔离、COW 测试通过及内存回收检查通过。*
 
@@ -115,35 +115,35 @@ make qemu
 
 QEMU 的 TCG 把客体指令翻译为中间操作，再生成宿主代码。`trans_ecall` 通过 `generate_exception` 写入该指令的客体 PC，生成对异常 helper 的调用。运行到 helper 时，CPU 退出 TB，`riscv_cpu_do_interrupt` 根据来源特权级确定异常号并按 `medeleg` 委托，保存 `sepc`、更新 `scause` 和 `sstatus`，转到 S 态 `stvec`。`trans_sret` 生成 `helper_sret` 调用并退出 TB，helper 从 SPP 决定返回级别，从 SPIE 恢复 SIE，返回 `sepc` 作为下一个 PC。宿主回溯显示两个执行 helper 都从生成的 `code_gen_buffer` 进入。Lab 2 的地址翻译观测也发生在 TCG 系统模拟路径，客体访存先查询模拟 TLB，未命中时才由 SoftMMU 进入 RISC-V 的页表遍历。[QEMU 7.0.0 指令翻译](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/insn_trans/trans_privileged.c.inc) · [异常投递](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/cpu_helper.c) · [返回 helper](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/op_helper.c) · [TCG 文档](https://www.qemu.org/docs/master/devel/tcg.html)
 
-原始证据见 [客户机 GDB](evidence/gdb-guest.log)、[宿主 GDB](evidence/gdb-host.log) 和 [同一次运行摘取的 TCG 指令块](evidence/gdb-tcg.log)。
+原始证据见 [客户机 GDB](../code/evidence/gdb-guest.log)、[宿主 GDB](../code/evidence/gdb-host.log) 和 [同一次运行摘取的 TCG 指令块](../code/evidence/gdb-tcg.log)。
 
 ### 双 GDB 调试截图
 
-![宿主 GDB 加载 QEMU 符号并设置三个临时断点](evidence/screenshots/05-host-breakpoints.png)
+![宿主 GDB 加载 QEMU 符号并设置三个临时断点](image/05-host-breakpoints.png)
 
 *图 4　首次输入第三个断点时，`run` 被一并解析为断点条件的一部分，触发语法错误。将断点和 `run` 分开执行后，三个临时断点均设置成功，QEMU 启动并等待客户机连接。*
 
-![客户机 GDB 在 getpid 的 ecall 前停住](evidence/screenshots/06-guest-ecall.png)
+![客户机 GDB 在 getpid 的 ecall 前停住](image/06-guest-ecall.png)
 
 *图 5　加载 `hello` 的用户 ELF 符号后，客户机在 `pc=0x800074` 的 `ecall` 停住，`a0=18`，用户栈指针为 `0x7fffffe0`。*
 
-![QEMU 命中异常 helper 并进入异常投递函数](evidence/screenshots/07-host-ecall.png)
+![QEMU 命中异常 helper 并进入异常投递函数](image/07-host-ecall.png)
 
 *图 6　宿主在 `helper_raise_exception` 观察到异常号 8、`priv=0` 和用户 PC `0x800074`，继续后命中 `riscv_cpu_do_interrupt`。宿主 GDB 能显示断点和参数，但找不到调试信息所指向的本地源码文件。*
 
-![宿主 GDB 显示异常委托寄存器和异常入口地址](evidence/screenshots/08-host-delegation.png)
+![宿主 GDB 显示异常委托寄存器和异常入口地址](image/08-host-delegation.png)
 
 *图 7　异常号仍为 8，`medeleg=0xf0b509` 的第 8 位为 1，将该异常委托给 S 态。此时 `stvec=0xffffffffc0200db8`。*
 
-![客户机在 __alltraps 入口和 trap_sret 返回前的寄存器](evidence/screenshots/09-guest-trap-sret.png)
+![客户机在 __alltraps 入口和 trap_sret 返回前的寄存器](image/09-guest-trap-sret.png)
 
 *图 8　进入 `__alltraps` 时 `scause=8`、`sepc=0x800074`。到达 `trap_sret` 时，内核已将 `sepc` 加 4，并把返回值 2 写入 `a0`。*
 
-![宿主在 helper_sret 检查特权级和返回 PC](evidence/screenshots/10-host-sret.png)
+![宿主在 helper_sret 检查特权级和返回 PC](image/10-host-sret.png)
 
 *图 9　执行 `helper_sret` 时，当前为 S 态（`priv=1`），`SPP=0` 指定返回 U 态，`SPIE=1`，返回地址为 `0x800078`。*
 
-![客户机执行 sret 后回到用户代码](evidence/screenshots/11-guest-return.png)
+![客户机执行 sret 后回到用户代码](image/11-guest-return.png)
 
 *图 10　返回后 PC 为 `0x800078`，`a0=2`，用户栈指针恢复到 `0x7fffffe0`。*
 
@@ -176,16 +176,16 @@ QEMU 的 TCG 把客体指令翻译为中间操作，再生成宿主代码。`tra
 
 | 验证项 | 命令及结果 |
 | --- | --- |
-| 默认 COW | `make grade`，13 个程序，**130/130**。[课程评分日志](evidence/grade-cow.log) |
-| eager 完整复制 | `make grade EAGER=1`，13 个程序，**130/130**。[课程评分日志](evidence/grade-eager.log) |
-| COW 专项 | `make build-cow` 后运行 `make qemu`，出现 `cow pass.` 与 `init check memory pass.`。[COW 串口日志](evidence/cow.log) |
-| 用户态成功 exec | 在临时副本构建 `execprobe`，由 PID 2 传入嵌在只读数据中的 `hello` ELF。新程序打印 `I am process 2.` 和 `hello pass.`，随后完成资源回收。[用户 exec 串口日志](evidence/user-exec.log) |
-| 双 GDB | 同一次运行记录 `ecall → __alltraps → sret → 用户下一条指令`，对应宿主异常处理和返回 helper 均命中。[客户机](evidence/gdb-guest.log) · [宿主](evidence/gdb-host.log) |
+| 默认 COW | `make grade`，13 个程序，**130/130**。[课程评分日志](../code/evidence/grade-cow.log) |
+| eager 完整复制 | `make grade EAGER=1`，13 个程序，**130/130**。[课程评分日志](../code/evidence/grade-eager.log) |
+| COW 专项 | `make build-cow` 后运行 `make qemu`，出现 `cow pass.` 与 `init check memory pass.`。[COW 串口日志](../code/evidence/cow.log) |
+| 用户态成功 exec | 在临时副本构建 `execprobe`，由 PID 2 传入嵌在只读数据中的 `hello` ELF。新程序打印 `I am process 2.` 和 `hello pass.`，随后完成资源回收。[用户 exec 串口日志](../code/evidence/user-exec.log) |
+| 双 GDB | 同一次运行记录 `ecall → __alltraps → sret → 用户下一条指令`，对应宿主异常处理和返回 helper 均命中。[客户机](../code/evidence/gdb-guest.log) · [宿主](../code/evidence/gdb-host.log) |
 
 ### 课程评分截图
 
-![两次 Lab 5 课程评分均显示 130/130](evidence/screenshots/01-grade.png)
+![两次 Lab 5 课程评分均显示 130/130](image/01-grade.png)
 
 *图 11　截图保留了两次评分的总分；COW 与 eager 两种模式的完整输出分别见上表链接。*
 
-评分脚本的 QEMU 启动参数使用 `-kernel` 和 `-icount shift=3,align=off,sleep=off`。构建时课程自带的 `testbss` 仍因有意越界写触发 GCC 警告，该用例在 QEMU 中通过。截图的复现命令和应保留字段见 [运行与截图步骤](screenshot-steps.md)。
+评分脚本的 QEMU 启动参数使用 `-kernel` 和 `-icount shift=3,align=off,sleep=off`。构建时课程自带的 `testbss` 仍因有意越界写触发 GCC 警告，该用例在 QEMU 中通过。截图的复现命令和应保留字段见 [运行与截图步骤](../code/screenshot-steps.md)。
