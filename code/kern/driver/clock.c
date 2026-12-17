@@ -6,7 +6,8 @@
 
 volatile size_t ticks;
 
-static inline uint64_t get_cycles(void) {
+uint64_t clock_read_time(void)
+{
 #if __riscv_xlen == 64
     uint64_t n;
     __asm__ __volatile__("rdtime %0" : "=r"(n));
@@ -24,23 +25,19 @@ static inline uint64_t get_cycles(void) {
 #endif
 }
 
-static uint64_t timebase;
-
 /* *
  * clock_init - initialize 8253 clock to interrupt 100 times per second,
  * and then enable IRQ_TIMER.
  * */
-void clock_init(void) {
-    // divided by 500 when using Spike(2MHz)
-    // divided by 100 when using QEMU(10MHz)
-    timebase = 1e7 / 100;
-    clock_set_next_event();
+void clock_init(void)
+{
     set_csr(sie, MIP_STIP);
 
+    clock_set_next_event();
     // initialize time counter 'ticks' to zero
     ticks = 0;
 
     cprintf("++ setup timer interrupts\n");
 }
 
-void clock_set_next_event(void) { sbi_set_timer(get_cycles() + timebase); }
+void clock_set_next_event(void) { sbi_set_timer(clock_read_time() + CLOCK_TICK_CYCLES); }

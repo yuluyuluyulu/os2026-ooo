@@ -1,191 +1,147 @@
-# Lab 5 实验报告 · 用户程序
+# Lab 6 实验报告 · 进程调度
 
-| 项目 | 内容 |
+小组成员为林永圣（2412930）、尹天宇（2414063）、王泽鼎（2412763）。三人平均分工，分别负责调度框架、Round Robin、Stride Scheduling，共同核对扩展实验与测试证据。
+
+课程任务与验收要求见 [Lab 6 练习](http://oslab.mobisys.top/lab2026/_book/lab6/lab6_2_1_exercises.html) 和 [实验报告要求](http://oslab.mobisys.top/lab2026/_book/lab6/lab6_5_labs_requirement.html)。
+
+## 一、实验整体逻辑
+
+我把本实验理解为从「进程可以运行」逐步过渡到「决定哪个进程运行、何时换人、CPU 如何分配」。先补齐 Lab 2–5 的页分配、页表、trap、fork/exec/wait/exit 和上下文切换，使测试程序可以创建、运行和回收。再给 PCB 和时钟中断接入调度框架，建立进程在等待队列、CPU 和就绪队列之间移动的规则。RR 用 FIFO 队列和时间片展示轮流执行。Stride 保留时间片驱动，把选人规则改为最小累计 stride，让 CPU 份额随权重变化。最后再沿用相同接口验证 FIFO、SJF 和简化 CFS。
+
+本实验固定使用单核 QEMU。默认采用 Stride，也可用 `SCHED=rr`、`fifo`、`sjf`、`cfs` 构建。策略选择发生在内核启动时。
+
+## 二、模块一 · 调度器框架
+
+### PCB、定时器与上下文切换
+
+| 核心函数 | 行为和约束 |
 | --- | --- |
-| 小组成员 | 2412930 林永圣、2414063 尹天宇、2412763 王泽鼎 |
-| 环境 | WSL Ubuntu 22.04、GCC 15.1.0（RV64）、QEMU 7.0.0 virt、OpenSBI 1.0、单 hart |
-| 相关材料 | [统一提示词](prompt.md)、[运行与截图步骤](screenshot-steps.md) |
+| `alloc_proc()` | 初始化状态、PID、页表和全局进程链表节点。Lab 6 再把 `rq` 置空，把 `run_link` 初始化成自环，把斜堆节点清空，设置 `time_slice=0`、`lab6_stride=0`、`lab6_priority=1`。分配失败返回空指针。 |
+| `interrupt_handler()` | S 态时钟事件先预约下一次中断，再递增 `ticks`。存在 `current` 时把节拍交给 `sched_class_proc_tick()`。idle 中断路径只提出重调度请求。 |
+| `wakeup_proc()` | 关本地中断，把阻塞或新建进程标记成可运行，清除 `wait_state`。当前进程无需入队，其他进程按策略放置后加入就绪队列。对已可运行的任务保留原有诊断，避免重复入队。 |
+| `schedule()` | 关本地中断，清除当前任务的 `need_resched`，按需结算 CPU 时间，将仍可运行的当前任务放回队列。选中的任务出队，空队列选 idle。更新被选任务的 `runs`，需要切换时调用 `proc_run()`。 |
+| `proc_run()` / `switch_to()` | `proc_run()` 更新 `current` 并切换 `satp`、刷新 TLB。汇编 `switch_to()` 保存和恢复内核上下文。若从 trap 返回，`trapentry.S` 根据 trapframe 恢复寄存器与返回地址，最后执行 `sret`。 |
 
-## 1. 实验主线
+### 调度类与队列
 
-启动时，OpenSBI 将控制权交给 ucore，内核初始化 Sv39、内存管理、Trap 入口以及 idle/init 内核线程。init 创建过渡线程，过渡线程借助 S 态断点异常走进装载入口。ELF 装载成功后，Trap 返回把该线程送到 U 态。用户进程用 `ecall` 请求内核服务，随后用 `fork` 创建子进程。进程退出时释放用户地址空间，父进程用 `wait` 领取退出码并回收 PCB 和内核栈。COW 在保持这一生命周期的前提下，将物理页复制延迟到首次写入。
+| `struct sched_class` 成员 | 调用时机 |
+| --- | --- |
+| `name` | 策略名称，启动时打印。 |
+| `init` | `sched_init()` 选定策略和队列后调用，初始化策略的数据结构及状态。 |
+| `enqueue` | 非 idle 进程唤醒时，或仍可运行的当前任务进入 `schedule()` 时调用。 |
+| `dequeue` | `schedule()` 选出某个队列内的进程后立即调用，使运行中的进程与就绪队列成员分开。 |
+| `pick_next` | 当前进程按需重新入队后调用。没有就绪任务时返回 `NULL`。Stride 在这里给即将被移除的根增加步长。 |
+| `proc_tick` | 时钟中断经统一包装转发给当前非 idle 任务。用完时间片或满足策略抢占条件时置位 `need_resched`。 |
+| `place_waking` | 本实现的可选接口，在新就绪进程入队前处理策略相关的基线。 |
+| `put_prev` | 本实现的可选接口，CFS 在离开 CPU 和改变权重前结算已运行时长。 |
+| `reweight` | 本实现的可选接口，Stride 在当前进程更改权重时调整本次已经收取的步长。 |
 
-## 2. 四个模块的规格与实现
+前序 Lab 5 的两个接口 `wakeup_proc()` 和 `schedule()` 已有实现。唤醒只修改进程状态，调度时从 `proc_list` 对候选进程做线性扫描，没有单独的 `struct run_queue`。Lab 6 的 `proc_list` 继续管理进程生命周期，运行队列只维护待运行成员。它使用 `proc_num` 统计就绪数，`max_time_slice` 保存时间片上限。RR 用 `run_list` 在常数时间内实现队尾进、队首选。Stride 用 `lab6_run_pool` 的斜堆根直接取得最小值，插入与删除则通过合并子堆实现。两种表示共存于队列结构，每个策略只维护自己的表示。
 
-| 模块 | 规格如何写 | 实现与验收 |
-| --- | --- | --- |
-| 一 · 系统调用 | 从用户库读取真实 ABI，列出寄存器、合法调用号、异常来源、返回值和用户指针校验条件 | 用户库用 `a0` 传编号、`a1–a5` 传参数。内核在 `CAUSE_USER_ECALL` 时将保存的 `epc` 加 4，用有界分发表调用对应 `sys_*`，将返回值写回 `a0`。空槽及越界编号返回 `-E_INVAL`。`getpid` 和非法编号均有课程断言 |
-| 二 · 首个用户进程 | 定义从 `proc_init` 到 ELF 入口的控制流，以及装载的输入边界、资源所有权和失败条件 | `idleproc → init_main → user_main → kernel_execve`。用专用 `ebreak` 进入 S 态异常返回通道。装载成功后提交新地址空间，设置 U 态栈、`sepc`、`SPP=0`、`SPIE=1`，再由 `sret` 进入用户入口 |
-| 三 · 复制进程 | 将发布新进程作为提交点，列出 PID、PCB、栈、Trapframe、VMA、页表和引用计数的一致性要求 | `do_fork` 先完成创建和 `copy_mm`，然后在关中断区注册 PID、哈希和进程树并唤醒子进程。父进程返回子 PID，子进程返回 0。内核线程沿用内核页表，`CLONE_VM` 路径共享已有 `mm`，普通 `fork` 有 eager 和 COW 两种构建模式 |
-| 四 · 进程控制 | 用状态迁移规定退出、等待、唤醒、让出和终止，明确谁拥有最后的回收责任 | `do_exit` 切回内核页表，再释放末引用的 `mm`，记录退出码并变为僵尸。孤儿由 init 收养。父进程在 `do_wait` 完成退出码写回后回收子进程；`do_yield` 设置重调度标志；`do_kill` 标记退出并唤醒可中断等待，用户态忙循环在时钟 Trap 返回路径响应 |
+以 `schedule()` 为例，Lab 5 从进程总表中扫描下一项。Lab 6 改为当前可运行任务入队、策略选人、所选任务出队。沿用旧扫描会绕过 RR 的稳定队尾顺序与 Stride 堆顶，也无法让运行队列准确反映等待 CPU 的进程。函数指针把框架的状态流转与策略的排序规则放在不同层。新增策略时实现约定接口、导出调度类，并在 `sched_init()` 与构建参数中注册即可。陷入处理和上下文切换继续用同一条路径。
 
-### Trap、栈和地址空间
+### 启动与调度流程
 
-`SAVE_ALL` 用 `sscratch` 与 `sp` 交换。来自 U 态时，`sscratch` 预存内核栈顶，用户栈指针保存到 Trapframe。来自 S 态时沿用当前内核栈。保存后清零 `sscratch`，使嵌套的 S 态 Trap 使用正确的栈。`RESTORE_ALL` 根据保存的 SPP 判断目标特权级，返回 U 态时为下一次 Trap 写入内核栈顶。恢复 `sstatus`、`sepc` 和通用寄存器后，最后恢复 `sp` 并执行 `sret`。Trap 入口只对专用内核断点位置开放引导用 `SYS_exec`。用户异常根据原因解决 COW 或终止相应进程。
+`kern_entry` 设置 Sv39 页表和栈后跳到 `kern_init()`。初始化顺序为控制台、DTB、物理内存、中断控制器与 trap 向量、虚拟内存、`sched_init()`、`proc_init()`、时钟，然后打开中断并进入 `cpu_idle()`。`sched_init()` 设置全局 `rq` 指向静态队列，选择要安装的调度类。RR 构建取 `&default_sched_class`，Stride 构建取 `&stride_sched_class`。随后调用类的 `init()`。`proc_init()` 创建 idle，并通过启动 init 线程触发首个普通任务入队。
 
-### ELF 装载与预加载时机
-
-构建时，用户程序先由 `tools/user.ld` 链接成独立 ELF。内核链接时用 `--format=binary` 把 ELF 的字节放入内核映像，生成 `_binary_obj___user_*_out_start` 和 `_size` 符号。QEMU 加载内核映像时，嵌入的字节已随之进入 RAM。`exec` 发生后，`load_icode` 才按 `PT_LOAD` 建立用户映射，检查 ELF 标头、段边界和入口权限，复制文件字节、将 BSS 清零，配置用户栈和无映射的保护页。
-
-常见 Linux 用户程序从文件系统获得可执行文件，内核根据 ELF 建立文件映射，许多页面按需加载，动态链接程序还可能装载解释器和共享库。本实验启动链使用静态链接的镜像内 ELF，装载时主动分配和填充用户页。这样可以在后续文件系统与完整按需调页机制尚未实现时验证 `exec` 和 U/S 切换。用户程序也可以通过 Lab 5 的 `exec(name, len, binary, size)` 传入自己可读的 ELF 字节。
-
-### 回收、失败和调度
-
-`do_execve` 保留旧 mm，直到新 ELF 全部验证和装载完成。这让用户态传入的 ELF 在读取期间保持可达，装载失败时也能返回旧程序。成功后先换页表并执行 `sfence.vma`，再降低旧 mm 引用。fork 失败时释放未发布的映射、页表、栈和 PCB。页表清理先删除叶子映射，再检查整张下级页表是否为空。
-
-`do_wait` 在同一关中断区内检查子进程、设置 `WT_CHILD` 并调度，避免子进程在检查和入睡之间退出造成丢唤醒。回收前先完成退出码写回，写回失败仍可再次等待。init 结束检查同时核对 PCB 链表、物理空闲页与 SLOB 保留页之和、SLOB 活跃分配量。SLOB 扩展保留的空闲小对象页继续供分配器复用，单独统计可以区分这类缓存和实际泄漏。
-
-### 启动与回收截图
-
-![exit 测试的启动、等待和回收输出](evidence/screenshots/02-exit.png)
-
-*图 1　默认程序 exit 由 PID 2 启动，父进程等待 PID 3 成功。最后出现 `exit pass.` 和 `init check memory pass.`。*
-
-## 3. Challenge · Copy on Write
-
-### 设计
-
-使用 Sv39 PTE 软件保留位 bit 8 表示 `PTE_COW`。普通 fork 的用户可写页在父、子页表都清除 W 并标为 COW，物理页引用计数增加，对父进程原翻译执行 `sfence.vma`。原本只读的映射只增加引用，保留只读权限。`copy_range` 保留 eager 路径，使用 `make grade EAGER=1` 验证基础模块的逐页复制实现。
-
-| 映射状态 | 触发事件 | 下一状态与处理 |
-| --- | --- | --- |
-| 独占可写，W=1、COW=0 | 普通 fork | 双方进入共享 COW，W=0、COW=1，物理页引用增加 |
-| 共享 COW，引用大于 1 | fork | 新进程继续共享同一物理页，原映射保持只读 COW |
-| 共享 COW，引用大于 1 | 用户 store 或内核合法写回 | 写入方分配并复制一页，换为独占可写映射，旧页引用减 1 |
-| 独占 COW，引用等于 1 | 用户 store 或内核合法写回 | 原物理页保留，清 COW、置 W、刷新对应 TLB 项 |
-| 原生只读，W=0、COW=0 | 写请求 | 用户非法写按异常退出，系统调用写回返回错误 |
-| 任意有效映射 | 退出、解除映射或 fork 回滚 | 解除映射并降低物理页引用，最后一个引用释放该页 |
-
-COW 缺页成功后保留原 `epc`，由 CPU 重试 store。`copy_to_user` 根据 VMA 与实际 PTE 检查全部目标页，先解除 COW 再写入。内存不足时，用户 store 失败会终止当前进程，系统调用写回失败向调用者报告错误。fork 中途失败可能留下父进程的独占 COW 映射，下一次写入即可恢复该页的 W 位。实验在单 hart、内核执行 COW 页表更新时不调度的条件下成立。多核扩展需要页表锁、并发引用管理和跨 hart TLB shootdown。
-
-### 实现路径
-
-1. **fork 时共享。** `do_fork → copy_mm → dup_mmap → copy_range` 为子进程建立独立页表。原本可写的用户页继续使用同一个物理页，父子 PTE 都清除 W 并设置 `PTE_COW`。子映射增加物理页引用计数，`sfence.vma` 让父进程此前缓存的可写翻译失效。
-2. **首次写入时处理缺页。** `exception_handler` 将用户态 store page fault 的地址 `stval` 交给 `resolve_cow`。它先确认 VMA 可写、叶子 PTE 是有效的用户 COW 映射，再检查物理页引用计数。引用大于 1 时复制 4 KiB，替换当前进程的映射，其他进程仍指向旧页。引用等于 1 时就地恢复 W。处理成功后保留原 `epc`，重试刚才的 store。
-3. **内核写回遵守相同规则。** `do_wait` 通过 `copy_to_user` 写回退出码。该函数先检查目标范围内的所有页，逐页处理 COW，再执行 `memcpy`。写回成功后，`do_wait` 才摘除并回收子进程，因此指针无效时父进程可以换一个合法地址再次等待。
-4. **退出时释放引用。** `exit_mmap → unmap_range` 删除叶子映射并减少物理页引用，最后一个引用释放该页。fork 中途失败也通过解除子进程已建立的映射归还引用。
-
-### Dirty COW 分析与防御回归
-
-Dirty COW（CVE-2016-5195）涉及 Linux 的 COW 路径与页面引用操作之间的竞态，破坏了只读映射的写权限约束。本实验据此检验两条规则。**原生只读页**的 VMA 缺少写权限，PTE 也没有 `PTE_COW`，内核写回必须拒绝。**逻辑上可写的 COW 页**可以接收合法写入，但写入方必须先取得私有可写映射，其他进程仍应看到原值。下面的 `waitpid` 测试分别检验这两条规则。[CVE-2016-5195](https://nvd.nist.gov/vuln/detail/cve-2016-5195)
-
-### 运行示例与结果
-
-在本地 `lab5/` 或 GitHub 分支的 `code/` 目录运行：
-
-```bash
-make clean
-make build-cow
-make qemu
+```mermaid
+flowchart TD
+    A["S 态定时器中断"] --> B["trapentry 保存 trapframe"]
+    B --> C["trap 分派到 interrupt_handler"]
+    C --> D["预约下次事件并递增 ticks"]
+    D --> E["sched_class_proc_tick"]
+    E --> F["普通任务执行 proc_tick，idle 请求重调度"]
+    F --> G{"回到用户态且 need_resched 已置位？"}
+    G -- 否 --> H["恢复现场并 sret，idle 可在自己的循环中调度"]
+    G -- 是 --> I["schedule 关本地中断并清除请求"]
+    P["首次启动 idle、主动 yield、wait 阻塞、exit"] --> I
+    I --> J["结算已运行时间，可运行的非 idle 当前任务入队"]
+    J --> K["pick_next"]
+    K --> L{"找到就绪任务？"}
+    L -- 是 --> M["dequeue"]
+    L -- 否 --> N["选择 idleproc"]
+    M --> O["更新 runs，若目标不同则 proc_run"]
+    N --> O
+    O --> Q["switch_to。恢复该任务的内核续点或 trap 返回"]
 ```
 
-`make build-cow` 将 `user/cow.c` 编译为用户 ELF 并选作启动程序。`make qemu` 启动内核并运行该用户程序。看到 `cow pass.` 和 `init check memory pass.` 后，可按 `Ctrl+A`，再按 `X` 退出 QEMU。
+`need_resched` 是延迟处理的请求位。对用户态的时钟抢占发生在 `trap()` 返回用户态之前，内核态 trap 本身不强制切换。主动让出、等待阻塞和退出也能从各自流程进入调度。
 
-| 测试动作 | 预期和实测结果 |
+## 三、模块二 · Round Robin
+
+`RR_init` 建立链表哨兵并将计数清零。入队用 `list_add_before` 把任务加在哨兵前，也就是队尾。新任务或耗尽、超限的时间片恢复为 5 tick。合法的正余额保留。入队断言要求 `rq == NULL` 且节点处于独立状态。选人用 `list_next` 看队首，遇到哨兵时返回 `NULL`。出队用 `list_del_init` 摘下并重置节点，同时清空 PCB 的 `rq`，再减少计数。tick 只递减正时间片，耗尽时提出重调度。通用框架处理 idle 和空队列。
+
+RR 的优点是等权 CPU 密集型任务轮流获得服务，队列操作简单。比如同时有四个持续就绪任务，最后入队任务通常要等前面三段时间片。缩短时间片可改善首次响应，但会增加上下文切换及缓存、TLB 重建成本。延长时间片可减少这些开销，交互任务却可能长时间等待。优先级 RR 的提示词可加上「按优先级分层、同级队尾入和队首出、先选最高非空级、规定唤醒抢占与 aging」。当前实现只有全局 `current`、全局队列和本地关中断。若要支持 SMP，提示词还须指定每 hart 的 `current/idle`、队列锁和锁顺序、跨核心迁移原子性、负载均衡及远端重调度通知。
+
+## 四、模块三 · Stride Scheduling
+
+`stride_enqueue/dequeue` 通过斜堆函数维护根及计数。选择时读出根进程，按 `pass_i=max(1, BIG_STRIDE/max(1, priority_i))` 累加。框架随即移除该根，使已改变的键不参与下一次选人。在斜堆实现中，比较器需要返回精确的 `-1/0/1`。可以用 32 位无符号差比较环上的顺序，前提是活动键之间的距离小于半环。这里的最大步长为 `0x7fffffff`。每次只有最小键前进至多一个最大步长，因此已有任务保持在这一区间。新任务和睡醒任务放在队列基线，旧的模值不会破坏这个不变量。例如比较 `0xfffffffe` 与 `0x00000002` 时，前者离后者差 4，应优先选前者。
+
+在一组固定权重、持续就绪且用完整时间片的进程中，设第 `i` 个任务被选 `n_i` 次，它的累计值约为 `初值 + n_i * BIG_STRIDE / priority_i`。由于最大和最小累计值的差受单步上界约束，运行时间足够长时，这个有限差在总累计量中的占比趋近零。于是 `n_i / priority_i` 近似相等。极大权重导致的步长取整、动态到达和提前阻塞均会影响有限窗口内的计数。当前进程在首个时间片内修改权重时，调度类会修正该次已经记账的步长，避免五个子进程一开始就一律按权重 1 支付整步。
+
+## 五、Spec、Prompt 与调试记录
+
+本次对每个练习先写接口职责和不变量，再把允许复用的结构、边界输入和验收命令加进提示词。模块一把分配失败路径、idle 和 trap 安全点写清楚。RR 明确 FIFO 队列与链表字段同步。Stride 明确模差、斜堆比较器返回值、零权重和入队基线。完整文本可在 [Spec 与提示词](prompt.md) 中逐项核对。
+
+| 复现现象 | 定位与修正 |
 | --- | --- |
-| 子进程把 `child_writes` 从 11 改成 31，然后以 31 退出 | 父进程拿到退出码 31，自己读到的 `child_writes` 仍是 11 |
-| 把原生只读变量地址作为 `waitpid` 的退出码缓冲区 | 返回 `-E_INVAL`，原值仍是 71。改用可写的 `status_slot` 可成功领取退出码 |
-| 父进程把退出码 37 写回仍被旁观子进程共享的 `status_slot` 页 | 父进程读到 37，旁观子进程反复检查自己的值仍为 -1，直到被终止 |
-| 其他引用释放后，父进程写入独占 COW 页 | 写前 PTE 标志为 `0x113`，含有效、可读、用户访问和 COW 位。写后变为 `0x17`，COW 位清除、W 位置位。实现通过引用计数为 1 的分支复用原页 |
-| 再次 fork 后，父进程将 `parent_writes` 从 53 改为 59 | 父进程读到 59，子进程仍以 53 退出 |
+| AI 草稿把 Lab 6 PCB 字段放在分配成功分支之外 | 静态检查发现 `kmalloc` 失败会解引用空指针。把新增字段和节点初始化移回成功分支。 |
+| 交叉汇编拒绝 `csrw sscratch, t01:`，C 编译报告声明不匹配 | 移植时发现局部标签与上一条指令粘在同一行。将 `1:` 独立成行，补回 Lab 6 的 `proc.h` 引用，并统一 `free_area` 的声明和定义。 |
+| 首次 QEMU 评分没有进入内核，串口停在 OpenSBI | 启动参数使用通用 loader 写入镜像，固件报告下一阶段地址为 0。使用 `-kernel` 把镜像交给 QEMU 的 RISC-V 启动路径，并沿用 Lab 5 的临时物理映射让写入 `satp` 后仍能完成高地址跳转。 |
+| 启动修复后，官方评分仍缺少两套调度器的通过记录 | 官方评分将局部 `run_queue` 清零后直接调用 `RR_init` 并断言最大时间片。仅在 `sched_init` 设置上限会触发断言。让 RR 和 Stride 的 `init` 在独立运行时也设置标准上限。 |
+| 原始 `priority.c` 读到未初始化的局部变量 | 给循环负载中的 `volatile int j` 初始化为 0，保留计算与采样流程。 |
 
-测试还验证无效 ELF 的 `exec` 返回错误后原程序能继续执行，以及所有用户进程退出后资源基线检查通过。[COW 串口日志](evidence/cow.log)
+## 六、实测结果及截图
 
-### COW 验证截图
+测试在 WSL 下使用 RISC-V 交叉工具链和单 hart QEMU。以下结果来自本次提交的六张截图。
 
-![子进程写入隔离、只读页拒写和内核写回隔离](evidence/screenshots/03-cow-isolation.png)
+### 6.1 课程评分
 
-*图 2　子进程写入保留了父进程原值，`waitpid` 拒绝向只读页写回。合法写回也保留了旁观子进程所见的原值。*
+| 启动配置 | 评分结果 | 运行时间 |
+| --- | --- | --- |
+| `make grade SCHED=rr` | RR、Stride 和用户程序检查均通过，**60/60** | 3.1 秒 |
+| `make grade SCHED=stride` | RR、Stride 和用户程序检查均通过，**60/60** | 3.0 秒 |
 
-![独占 COW 页写入前后的页表映射和回收结果](evidence/screenshots/04-cow-permissions.png)
+![图 1 RR 官方评分](image/01-grade-rr.png)
 
-*图 3　虚拟页 `0x803000–0x804000` 的 PTE 标志从 `0x113` 变为 `0x17`。末尾显示父进程写入隔离、COW 测试通过及内存回收检查通过。*
+![图 2 Stride 官方评分](image/02-grade-stride.png)
 
-## 4. 双 GDB 分支任务
+### 6.2 Stride 独立启动
 
-客户机 GDB 加载 `bin/kernel` 与 `obj/__user_hello.out`，在用户库 `user_ecall` 上按 `a0=18` 筛选 `SYS_getpid`。宿主 GDB 同时调试带符号的 x86-64 QEMU 进程。两边记录来自同一次 QEMU 运行。[课程双 GDB 指导](http://oslab.mobisys.top/lab2026/_book/lab5/lab5_4_gdb_ecall.html)
+图 3 中，内核通过物理页、页表和虚拟内存自检，打印 `sched class: stride_scheduler`，随后运行 `priority`。按权重 1 至 5，子进程累计循环数分别是 380000、636000、1008000、1368000、1636000。该轮输出 `sched result: 1 2 3 4 4`，所有用户进程退出，内存回收检查通过。
 
-| 阶段 | 实际观测 |
+![图 3 Stride 启动、运行 priority 和内存回收](image/03-stride-boot.png)
+
+### 6.3 RR 与 Stride 的权重对照
+
+| 调度器 | 权重 1 至 5 的五个子进程累计循环数 | `sched result` |
+| --- | --- | --- |
+| RR | 944000、944000、928000、952000、900000 | `1 1 1 1 1` |
+| Stride | 340000、608000、984000、1304000、1588000 | `1 2 3 4 5` |
+
+RR 的五个计数接近，符合等时间片轮转的预期。Stride 的循环数随权重增加。以权重 1 的循环数归一化，比例约为 `1.00 : 1.79 : 2.89 : 3.84 : 4.67`。图 3 和图 4 是两次独立运行，整数化结果分别为 `1 2 3 4 4` 和 `1 2 3 4 5`。约 2 秒的测量窗口、每 4000 次循环检查一次时间，以及每个子进程的开始和退出时点都会影响计数。两种调度器在图 4 均通过内存回收检查。
+
+![图 4 RR 与 Stride 的 priority 对照](image/04-priority-rr-stride.png)
+
+### 6.4 两个 Challenge
+
+FIFO 和 SJF 分别运行长任务先到、短任务先到、等长三组负载。长任务先到时，FIFO 的初次执行顺序为 `1,2,3,4`，SJF 为 `2,3,4,1`。SJF 将平均响应从 255 ms 降至 100 ms，将平均周转从 375 ms 降至 220 ms。两种策略都在 480 ms 完成该批任务。短任务先到和等长场景中，两者的执行顺序、平均响应和平均周转一致。
+
+![图 5 FIFO 与 SJF 的三组批量测试](image/05-challenge-fifo-sjf.png)
+
+教学版 CFS 的权重测试中，五个子进程累计循环数依次为 296000、556000、892000、1204000、1464000，约为 `1.00 : 1.88 : 3.01 : 4.07 : 4.95`。终端输出 `sched result: 1 2 3 4 5`，内存回收检查通过。
+
+![图 6 CFS 权重测试与内存回收](image/06-challenge-cfs.png)
+
+## 七、与 OS 原理的对应
+
+| 实验知识点 | 对应原理与差异 |
 | --- | --- |
-| 客户机发起调用 | `pc=0x800074`，当前指令为 `ecall`，`a0=18` |
-| 宿主执行和投递异常 | `helper_raise_exception` 收到异常 8、`priv=0`。随后 `riscv_cpu_do_interrupt` 读取 `medeleg=0xf0b509` 和 `stvec=0xffffffffc0200db8` |
-| 客户机进入 Trap | `pc=__alltraps`，`scause=8`，`sepc=0x800074`，SPP 为 0 |
-| 执行返回 | 客户机停在 `trap_sret` 时 `sepc=0x800078`、`a0=2`。宿主 `helper_sret` 看到 `priv=1`、`SPP=0`、`SPIE=1` |
-| 回到 U 态 | 客户机 PC 为 `0x800078`，跳过 4 字节 `ecall`，`a0=2`，`sp` 恢复为调用前的 `0x7fffffe0` |
+| `state`、`run_queue`、`proc_list` | 进程状态机和就绪队列描述了进程可运行、阻塞、退出时的流转。实验中的 `PROC_RUNNABLE` 包含待运行和正在运行，后者由 `current` 表示并通常不在就绪队列里。 |
+| `need_resched` 与时钟 tick | 周期中断推动抢占，标志把提出请求与真正进行上下文切换分开。本实验把用户抢占放到 trap 返回前，内核线程在约定的安全点调度。 |
+| `proc_run`、`switch_to` 与 trapframe | 上下文切换保存执行所需的状态。实验将调度器使用的内核上下文和 trap 保存的用户寄存器分开。切换地址空间还需要更新页表并刷新 TLB。 |
+| RR 的 FIFO 链表和时间片 | 对等权、长时间就绪任务实现近似均分。实验按离散节拍计量，短于一个 tick 的活动难以从 RR 计数中分辨。 |
+| Stride 的步长与最小值堆 | 比例份额调度以权重决定长期 CPU 服务率。Stride 用确定的累计步长逼近比例。理论推导假设权重稳定且任务持续就绪。 |
+| 调度类接口 | 调度机制处理状态和切换，调度策略决定候选顺序。本实验每次启动安装一种策略，真实系统可对多种进程类型同时提供不同策略。 |
 
-QEMU 的 TCG 把客体指令翻译为中间操作，再生成宿主代码。`trans_ecall` 通过 `generate_exception` 写入该指令的客体 PC，生成对异常 helper 的调用。运行到 helper 时，CPU 退出 TB，`riscv_cpu_do_interrupt` 根据来源特权级确定异常号并按 `medeleg` 委托，保存 `sepc`、更新 `scause` 和 `sstatus`，转到 S 态 `stvec`。`trans_sret` 生成 `helper_sret` 调用并退出 TB，helper 从 SPP 决定返回级别，从 SPIE 恢复 SIE，返回 `sepc` 作为下一个 PC。宿主回溯显示两个执行 helper 都从生成的 `code_gen_buffer` 进入。Lab 2 的地址翻译观测也发生在 TCG 系统模拟路径，客体访存先查询模拟 TLB，未命中时才由 SoftMMU 进入 RISC-V 的页表遍历。[QEMU 7.0.0 指令翻译](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/insn_trans/trans_privileged.c.inc) · [异常投递](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/cpu_helper.c) · [返回 helper](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/op_helper.c) · [TCG 文档](https://www.qemu.org/docs/master/devel/tcg.html)
-
-原始证据见 [客户机 GDB](evidence/gdb-guest.log)、[宿主 GDB](evidence/gdb-host.log) 和 [同一次运行摘取的 TCG 指令块](evidence/gdb-tcg.log)。
-
-### 双 GDB 调试截图
-
-![宿主 GDB 加载 QEMU 符号并设置三个临时断点](evidence/screenshots/05-host-breakpoints.png)
-
-*图 4　首次输入第三个断点时，`run` 被一并解析为断点条件的一部分，触发语法错误。将断点和 `run` 分开执行后，三个临时断点均设置成功，QEMU 启动并等待客户机连接。*
-
-![客户机 GDB 在 getpid 的 ecall 前停住](evidence/screenshots/06-guest-ecall.png)
-
-*图 5　加载 `hello` 的用户 ELF 符号后，客户机在 `pc=0x800074` 的 `ecall` 停住，`a0=18`，用户栈指针为 `0x7fffffe0`。*
-
-![QEMU 命中异常 helper 并进入异常投递函数](evidence/screenshots/07-host-ecall.png)
-
-*图 6　宿主在 `helper_raise_exception` 观察到异常号 8、`priv=0` 和用户 PC `0x800074`，继续后命中 `riscv_cpu_do_interrupt`。宿主 GDB 能显示断点和参数，但找不到调试信息所指向的本地源码文件。*
-
-![宿主 GDB 显示异常委托寄存器和异常入口地址](evidence/screenshots/08-host-delegation.png)
-
-*图 7　异常号仍为 8，`medeleg=0xf0b509` 的第 8 位为 1，将该异常委托给 S 态。此时 `stvec=0xffffffffc0200db8`。*
-
-![客户机在 __alltraps 入口和 trap_sret 返回前的寄存器](evidence/screenshots/09-guest-trap-sret.png)
-
-*图 8　进入 `__alltraps` 时 `scause=8`、`sepc=0x800074`。到达 `trap_sret` 时，内核已将 `sepc` 加 4，并把返回值 2 写入 `a0`。*
-
-![宿主在 helper_sret 检查特权级和返回 PC](evidence/screenshots/10-host-sret.png)
-
-*图 9　执行 `helper_sret` 时，当前为 S 态（`priv=1`），`SPP=0` 指定返回 U 态，`SPIE=1`，返回地址为 `0x800078`。*
-
-![客户机执行 sret 后回到用户代码](evidence/screenshots/11-guest-return.png)
-
-*图 10　返回后 PC 为 `0x800078`，`a0=2`，用户栈指针恢复到 `0x7fffffe0`。*
-
-## 5. 提示词写法与实际修正
-
-先把指导书的函数清单、输入输出、资源所有权和验收条件拆成四段规格，再在同一份提示词中串联依赖、COW、实测与报告要求。每段给出可阅读的源文件和应保持的 ABI，从最小测试逐步进入全量评分。下列记录汇总本次与 AI 协作时实际出现的问题和验证过程。[统一提示词](prompt.md)
-
-| 现象 | 如何定位及修正 |
-| --- | --- |
-| OpenSBI 输出后停住 | 首次串口显示 `Next Address=0`，将裸镜像改用 `-kernel`。客户机 GDB 又观察到开启 Sv39 后对低地址 `0x80200038` 取指缺页，移植 Lab 4 临时恒等映射，重新编译入口，并在启动完成后移除该映射 |
-| `exit` 能跑，但 `hello` 等进入普通内核断点分支 | 评分失败和串口断点地址指向 `kernel_execve` 的寄存器准备。固定 `a0` 后调用 `strlen` 会使用同一个调用方保存寄存器。调用者先算程序名字面量长度，汇编入口只负责传参和触发异常 |
-| `divzero` 没得到预期的 `-1` | C 整数除零没有定义，优化生成的代码可能省去目标除法。用例改为执行 RV64 `divw`，保留评分期望，最终串口观察到 `value is -1.` |
-| eager 版的一次评分缺少 spin 的完整父进程输出行 | 字符输出经独立系统调用逐字提交，父子都可运行时，宿主负载会影响时钟抢占落点。评分启动选项改为 QEMU guest 指令计时，课程断言、注入脚本和评分预期保持一致，两个模式重跑均通过 |
-| 交叉 GDB 无法按 x86-64 调试 QEMU | 检查其支持的架构和 QEMU DWARF 信息。先用客户机 GDB 连 RISC-V stub，再将独立 x86-64 GDB 解包到工作区备份目录，实际命中 QEMU 的投递和返回 helper |
-| 用户 `syscall` 调试符号和内核同名 | 加载对应用户 ELF，给 `ecall` 和 `sret` 各保留明确的汇编符号，用硬件断点定位具体指令，并按调用编号筛选 `getpid` |
-
-## 6. 与操作系统原理的对应
-
-| OS 原理 | 本实验的对应关系 |
-| --- | --- |
-| 受控陷入和特权级 | U 态 `ecall` 经 S 态 Trap 入口验证参数和编号，`sret` 恢复权限与执行位置。Lab 5 的寄存器 ABI 由实验用户库约定 |
-| 进程上下文和调度 | Trapframe 描述异常前现场，`context` 保存内核切换所需的调用约定寄存器，PCB 保存资源与关系。时钟和 `yield` 设重调度标志，调度器选择可运行进程 |
-| 进程与程序映像 | `fork` 产生新 PID 和执行上下文，`exec` 在同一进程内换映像，`exit` 与 `wait` 分担退出和最终回收 |
-| 虚拟内存和延迟复制 | VMA 表示区域权限，PTE 控制硬件访问；TLB 需要随映射权限变化刷新。COW 通过写异常把复制成本转移到实际写入时 |
-| 保护和资源所有权 | 用户指针先验证区域和页权限。PCB、地址空间和物理页分别由进程生命周期、mm 引用和映射引用管理 |
-
-本实验未展开的 OS 原理包括文件描述符及文件系统语义、页缓存和支持磁盘 I/O 的缺页、换页策略、动态链接、信号和 POSIX 线程接口、多核抢占调度以及跨核 TLB 一致性。
-
-## 7. 验证与提交材料
-
-| 验证项 | 命令及结果 |
-| --- | --- |
-| 默认 COW | `make grade`，13 个程序，**130/130**。[课程评分日志](evidence/grade-cow.log) |
-| eager 完整复制 | `make grade EAGER=1`，13 个程序，**130/130**。[课程评分日志](evidence/grade-eager.log) |
-| COW 专项 | `make build-cow` 后运行 `make qemu`，出现 `cow pass.` 与 `init check memory pass.`。[COW 串口日志](evidence/cow.log) |
-| 用户态成功 exec | 在临时副本构建 `execprobe`，由 PID 2 传入嵌在只读数据中的 `hello` ELF。新程序打印 `I am process 2.` 和 `hello pass.`，随后完成资源回收。[用户 exec 串口日志](evidence/user-exec.log) |
-| 双 GDB | 同一次运行记录 `ecall → __alltraps → sret → 用户下一条指令`，对应宿主异常处理和返回 helper 均命中。[客户机](evidence/gdb-guest.log) · [宿主](evidence/gdb-host.log) |
-
-### 课程评分截图
-
-![两次 Lab 5 课程评分均显示 130/130](evidence/screenshots/01-grade.png)
-
-*图 11　截图保留了两次评分的总分；COW 与 eager 两种模式的完整输出分别见上表链接。*
-
-评分脚本的 QEMU 启动参数使用 `-kernel` 和 `-icount shift=3,align=off,sleep=off`。构建时课程自带的 `testbss` 仍因有意越界写触发 GCC 警告，该用例在 QEMU 中通过。截图的复现命令和应保留字段见 [运行与截图步骤](screenshot-steps.md)。
+本次没有对照实现的 OS 知识点包括多核调度的跨 CPU 迁移、负载均衡和亲和性，实时调度中的 EDF/RMS 与可调度性证明，带锁进程间的优先级反转与继承，以及 CGroup 层级配额与跨组 CPU 公平性。缓存和 TLB 在本实验中涉及切换代价，但未独立测量 NUMA、缓存亲和性或迁移开销。

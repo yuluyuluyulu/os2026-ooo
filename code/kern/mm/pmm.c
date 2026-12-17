@@ -87,7 +87,7 @@ size_t nr_free_pages(void)
     return ret;
 }
 
-// lab2 physical memory initialization
+//lab2 请补充你在lab2中的代码
 static void page_init(void) {
     extern char end[];
 
@@ -299,6 +299,7 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
     }
 }
 
+//lab5 请补充你在lab5中的代码
 // lab5 function3 2414063
 int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
 {
@@ -344,6 +345,7 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
     return 0;
 }
 
+//lab4 请补充你在lab4中的代码
 // lab4 page mapping interfaces
 void page_remove(pde_t *pgdir, uintptr_t la)
 {
@@ -509,4 +511,60 @@ static void check_boot_pgdir(void)
     assert(nr_free_store == nr_free_pages());
 
     cprintf("check_boot_pgdir() succeeded!\n");
+}
+
+// perm2str - use string 'u,r,w,-' to present the permission
+static const char *perm2str(int perm)
+{
+    static char str[4];
+    str[0] = (perm & PTE_U) ? 'u' : '-';
+    str[1] = 'r';
+    str[2] = (perm & PTE_W) ? 'w' : '-';
+    str[3] = '\0';
+    return str;
+}
+
+// get_pgtable_items - In [left, right] range of PDT or PT, find a continuous
+// linear addr space
+//                  - (left_store*X_SIZE~right_store*X_SIZE) for PDT or PT
+//                  - X_SIZE=PTSIZE=4M, if PDT; X_SIZE=PGSIZE=4K, if PT
+// paramemters:
+//  left:        no use ???
+//  right:       the high side of table's range
+//  start:       the low side of table's range
+//  table:       the beginning addr of table
+//  left_store:  the pointer of the high side of table's next range
+//  right_store: the pointer of the low side of table's next range
+//  return value: 0 - not a invalid item range, perm - a valid item range with
+//  perm permission
+static int get_pgtable_items(size_t left, size_t right, size_t start,
+                             uintptr_t *table, size_t *left_store,
+                             size_t *right_store)
+{
+    if (start >= right)
+    {
+        return 0;
+    }
+    while (start < right && !(table[start] & PTE_V))
+    {
+        start++;
+    }
+    if (start < right)
+    {
+        if (left_store != NULL)
+        {
+            *left_store = start;
+        }
+        int perm = (table[start++] & PTE_USER);
+        while (start < right && (table[start] & PTE_USER) == perm)
+        {
+            start++;
+        }
+        if (right_store != NULL)
+        {
+            *right_store = start;
+        }
+        return perm;
+    }
+    return 0;
 }

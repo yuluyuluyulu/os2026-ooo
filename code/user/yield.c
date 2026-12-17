@@ -13,4 +13,3 @@ main(void) {
     cprintf("yield pass.\n");
     return 0;
 }
-

@@ -15,6 +15,7 @@
 #include <sched.h>
 #include <sync.h>
 #include <sbi.h>
+#include <proc.h>
 
 #define TICK_NUM 100
 
@@ -95,6 +96,7 @@ void print_regs(struct pushregs *gpr)
 extern char kernel_execve_trap[];
 
 //lab3 function2 2414063
+//lab6 function1-2 2412930 update interrupt_handler
 void interrupt_handler(struct trapframe *tf) {
     uintptr_t cause = tf->cause & ~((uintptr_t)1 << (__riscv_xlen - 1));
     switch (cause) {
@@ -102,7 +104,7 @@ void interrupt_handler(struct trapframe *tf) {
         clock_set_next_event();
         ++ticks;
         if (current != NULL) {
-            current->need_resched = 1;
+            sched_class_proc_tick(current);
         }
         if (ticks % TICK_NUM == 0) {
             print_ticks();
@@ -139,6 +141,7 @@ void interrupt_handler(struct trapframe *tf) {
     }
 }
 
+//lab5 请补充你在lab5中的代码
 //lab5 function1 2412930 update exception_handler
 void exception_handler(struct trapframe *tf)
 {

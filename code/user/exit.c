@@ -31,4 +31,3 @@ main(void) {
     cprintf("exit pass.\n");
     return 0;
 }
-

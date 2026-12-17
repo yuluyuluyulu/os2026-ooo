@@ -1,9 +1,14 @@
-PROJ	:= lab5
+PROJ	:= lab6
 EMPTY	:=
 SPACE	:= $(EMPTY) $(EMPTY)
 SLASH	:= /
 
 V       := @
+
+SCHED ?= stride
+ifeq ($(filter $(SCHED),rr stride fifo sjf cfs),)
+$(error SCHED must be rr, stride, fifo, sjf or cfs)
+endif
 
 # try to infer the correct GCCPREFX
 ifndef GCCPREFIX
@@ -37,9 +42,6 @@ CFLAGS  := -mcmodel=medany -O2 -std=gnu99 -Wno-unused
 CFLAGS	+= -fno-builtin -Wall -nostdinc $(DEFS)
 CFLAGS	+= -fno-stack-protector -ffunction-sections -fdata-sections
 CFLAGS	+= -g
-ifeq ($(EAGER),1)
-CFLAGS  += -DLAB5_EAGER_FORK
-endif
 CTYPE	:= c S
 
 LD      := $(GCCPREFIX)ld
@@ -161,7 +163,15 @@ KSRCDIR		+= kern/init \
 
 KCFLAGS		+= $(addprefix -I,$(KINCLUDE))
 
+KCFLAGS += -DLAB6_SCHED_$(SCHED)
 $(call add_files_cc,$(call listf_cc,$(KSRCDIR)),kernel,$(KCFLAGS))
+
+# Keep incremental builds correct when SCHED changes.
+.PHONY: force-scheduler-check
+$(OBJDIR)/.scheduler: force-scheduler-check | $(OBJDIR)/
+	$(V)if ! grep -qx '$(SCHED)' $@ 2>/dev/null; then echo '$(SCHED)' > $@; fi
+
+$(call objfile,kern/schedule/sched.c): $(OBJDIR)/.scheduler
 
 KOBJS	= $(call read_packet,kernel libs)
 
@@ -230,11 +240,11 @@ debug: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 		-machine virt \
 		-nographic \
 		-bios default \
-		-kernel $(UCOREIMG)\
+		-kernel $(UCOREIMG) \
 		-s -S
 
 gdb:
-	$(GDB) \
+	riscv64-unknown-elf-gdb \
     -ex 'file bin/kernel' \
     -ex 'set arch riscv:rv64' \
     -ex 'target remote localhost:1234'
@@ -264,16 +274,12 @@ TOUCH_FILES		:= kern/process/proc.c
 
 MAKEOPTS		:= --quiet --no-print-directory
 
-GRADE_TMP	:= /tmp/lab5_grade
-
 grade:
-	$(V)$(MAKE) $(MAKEOPTS) clean
-	$(V)$(RM) -rf $(GRADE_TMP)
-	$(V)$(MKDIR) $(GRADE_TMP)
-	$(V)tar -C . --exclude=.git --exclude=.vscode --exclude=vcs -cf - . | tar -C $(GRADE_TMP) -xf -
-	$(V)python3 tools/inject.py $(GRADE_TMP)
-	$(V)cd $(GRADE_TMP) && $(SH) tools/grade.sh
-	$(V)$(RM) -rf $(GRADE_TMP)
+	$(V)set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		tar -cf "$$tmp/source.tar" Makefile kern libs tools user; \
+		tar -xf "$$tmp/source.tar" -C "$$tmp"; \
+		python3 tools/inject.py "$$tmp"; \
+		cd "$$tmp"; $(SH) tools/grade.sh
 
 touch:
 	$(V)$(foreach f,$(TOUCH_FILES),$(TOUCH) $(f))
@@ -300,5 +306,5 @@ tags:
 	@echo TAGS ALL
 	$(V)rm -f cscope.files cscope.in.out cscope.out cscope.po.out tags
 	$(V)find . -type f -name "*.[chS]" >cscope.files
-	$(V)cscope -bq 
+	$(V)cscope -bq
 	$(V)ctags -L cscope.files

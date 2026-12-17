@@ -49,7 +49,7 @@ void unmap_range(pde_t *pgdir, uintptr_t start, uintptr_t end);
 void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end);
 int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share);
 
-
+void print_pgdir(void);
 
 /* *
  * PADDR - takes a kernel virtual address (an address that points above KERNBASE),
@@ -163,7 +163,7 @@ page_ref_dec(struct Page *page)
 
 static inline void flush_tlb()
 {
-    asm volatile("sfence.vma" ::: "memory");
+    asm volatile("sfence.vma");
 }
 
 // construct PTE from a page and permission bits

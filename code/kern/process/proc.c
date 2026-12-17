@@ -88,6 +88,7 @@ static int user_main(void *arg);
 static int init_main(void *arg);
 
 //lab5 function2 2412930 update alloc_proc
+//lab6 function1-1 2412930 update alloc_proc
 static struct proc_struct *alloc_proc(void)
 {
     struct proc_struct *proc = kmalloc(sizeof(*proc));
@@ -98,6 +99,12 @@ static struct proc_struct *alloc_proc(void)
         proc->pgdir = boot_pgdir_pa;
         list_init(&proc->list_link);
         list_init(&proc->hash_link);
+        proc->rq = NULL;
+        list_init(&proc->run_link);
+        proc->time_slice = 0;
+        skew_heap_init(&proc->lab6_run_pool);
+        proc->lab6_stride = 0;
+        proc->lab6_priority = 1;
     }
     return proc;
 }
@@ -366,6 +373,8 @@ int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     ret = -E_NO_MEM;
     if ((proc = alloc_proc()) == NULL) return ret;
     proc->parent = current;
+    /* SJF uses the parent's declared hint for the child's first CPU burst. */
+    proc->job_hint = current->lab6_priority;
     if (setup_kstack(proc) != 0) goto bad_proc;
     if ((ret = copy_mm(clone_flags, proc)) != 0) goto bad_stack;
     copy_thread(proc, stack, tf);
@@ -683,7 +692,7 @@ static int user_main(void *arg)
 #ifdef TEST
     return KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE);
 #else
-    return KERNEL_EXECVE(exit);
+    return KERNEL_EXECVE(priority);
 #endif
 }
 
@@ -752,4 +761,11 @@ void cpu_idle(void)
     while (1) {
         if (current->need_resched) schedule();
     }
+}
+
+// For lab6, set the process's priority (bigger value will get more CPU time)
+void lab6_set_priority(uint32_t priority)
+{
+    cprintf("set priority to %u\n", priority);
+    sched_set_priority(priority);
 }

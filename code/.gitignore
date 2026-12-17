@@ -1,6 +1,6 @@
 /bin/
+/evidence/
 /obj/
-/.test-output/
-/.qemu*.out
 /.gdb.in
+/.qemu*.out
 __pycache__/

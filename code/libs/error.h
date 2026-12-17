@@ -30,4 +30,3 @@
 #define MAXERROR            24
 
 #endif /* !__LIBS_ERROR_H__ */
-

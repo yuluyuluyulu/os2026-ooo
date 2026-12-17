@@ -31,4 +31,3 @@ main(void) {
     cprintf("forktest pass.\n");
     return 0;
 }
-

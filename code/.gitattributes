@@ -1,11 +1,1 @@
-* text=auto
-*.c text eol=lf
-*.h text eol=lf
-*.S text eol=lf
-*.sh text eol=lf
-*.py text eol=lf
-*.ld text eol=lf
-*.mk text eol=lf
-Makefile text eol=lf
-*.md text eol=lf
-*.log text eol=lf
+* text=auto eol=lf

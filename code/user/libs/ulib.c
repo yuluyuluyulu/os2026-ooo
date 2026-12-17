@@ -46,8 +46,13 @@ print_pgdir(void) {
     sys_pgdir();
 }
 
-int
-exec(const char *name, size_t len, const void *binary, size_t size)
+unsigned int
+gettime_msec(void) {
+    return (unsigned int)sys_gettime();
+}
+
+void
+lab6_setpriority(uint32_t priority)
 {
-    return sys_exec(name, len, binary, size);
+    sys_lab6_set_priority(priority);
 }

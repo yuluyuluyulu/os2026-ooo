@@ -67,6 +67,7 @@ _save_context:
 
     .macro RESTORE_ALL
 
+    #lab5:填写你在lab5中实现的代码
     #lab3 function1 2412930
     # Restore the return CSRs while the frame base is still in sp.
     LOAD s0, 32*REGBYTES(sp)
@@ -118,6 +119,7 @@ _save_context:
 __alltraps:
     SAVE_ALL
 
+    #lab3:填写你在lab3中完成的代码
     # lab3 trap dispatch
     mv a0, sp
     call trap
@@ -129,7 +131,7 @@ __trapret:
     .globl trap_sret
 trap_sret:
     sret
- 
+
     .globl forkrets
 forkrets:
     # set stack to this new process's trapframe
