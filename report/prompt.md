@@ -15,7 +15,7 @@
 ```text
 [PROMPT]
 任务：以课程 lab6.zip 为基线，迁移 Lab2～Lab5 的依赖，完成 proc.c 的
-lab6 function1-1 与 trap.c 的 lab6 function1-2。这两处均标注学号 2412930。
+lab6 function1-1 与 trap.c 的 lab6 function1-2。
 
 操作要求：
 1. 检查 Lab2～Lab5 占位符，补齐物理页分配、Sv39 映射、Trap 入口和恢复、
@@ -93,8 +93,7 @@ Post-Condition：报告包含接口表、Lab5 对照、流程图和切换说明�
 
 ```text
 [PROMPT]
-任务：在 kern/schedule/default_sched.c 的 lab6 function2 实现 RR，
-用学号 2414063 保留标记，并通过 default_sched_class 注册五个接口。
+任务：在 kern/schedule/default_sched.c 的 lab6 function2 实现 RR，并通过 default_sched_class 注册五个接口。
 
 操作要求：
 1. RR_init 初始化链表哨兵、proc_num 与 max_time_slice。
@@ -161,8 +160,7 @@ Post-Condition：据实分析队首阻塞、同长度场景与 SJF 的适用条�
 
 ```text
 [PROMPT]
-任务：在 kern/schedule/default_sched_stride.c 的 lab6 function3 实现 Stride，
-标记填 2412763，导出 stride_sched_class，并让默认启动使用 Stride。
+任务：在 kern/schedule/default_sched_stride.c 的 lab6 function3 实现 Stride，导出 stride_sched_class，并让默认启动使用 Stride。
 
 操作要求：
 1. 使用斜堆维护可运行进程，插入和删除均保存操作返回的新根。
