@@ -156,40 +156,6 @@ step = BIG_STRIDE / weight
 
 Stride 的斜堆比较器、插入、删除和取根节点共同实现了按权重比例的 CPU 分配。
 
-### 2.4 Challenge 1：FIFO 与非抢占 SJF
-
-Challenge 1 实现在 `kern/schedule/batch_sched.c`，两种策略复用 RR 的链表入队、出队逻辑：
-
-| 策略 | 选择逻辑                                                   | 特点                                           |
-| ---- | ---------------------------------------------------------- | ---------------------------------------------- |
-| FIFO | `fifo_pick_next()` 取就绪链表队首                        | O(1)，先到先服务，可能队首阻塞                 |
-| SJF  | `sjf_pick_next()` 扫描链表，选择 `job_hint` 最小的进程 | 入队 O(1)，选择 O(n)，同长度按入队顺序，非抢占 |
-
-SJF 的 `job_hint` 来源：
-
-1. 用户在 `fork` 前调用 `lab6_setpriority(work[i])`；
-2. 系统调用进入 `sched_set_priority()`，更新父进程 `current->lab6_priority`；
-3. `do_fork()` 中执行：
-
-   ```c
-   proc->job_hint = current->lab6_priority;
-   ```
-4. 子进程自己的 `lab6_priority` 仍由 `alloc_proc()` 初始化为 1；
-5. `sjf_pick_next()` 比较 `proc->job_hint < shortest->job_hint`，严格小于保证同长度不颠倒先后。
-
-`batch_tick()` 为空实现，因此 FIFO/SJF 不因为普通时间片耗尽而抢占，任务会运行到退出、阻塞或主动让出。
-
-用户测试程序 `user/schedbench.c` 构造三组负载：
-
-```text
-long-first  = {8, 2, 2, 2}
-short-first = {2, 2, 2, 8}
-equal       = {4, 4, 4, 4}
-```
-
-每个子进程记录首次执行和结束时间，父进程通过 `waitpid` 收集结果并打印 `BENCH` 行。
-
----
 
 ## 三、每个练习的 Spec 与 Prompt 写法
 
@@ -634,40 +600,7 @@ CPU_i ≈ w_i / (w_1 + w_2 + ... + w_n)
 
 > 说明：RR 模块的完整 Prompt、Lab5/Lab6 函数对比、RR 接口实现、`make grade` 输出、RR 优缺点与拓展思考已统一放在第五章；本章聚焦调度器框架本身的六个分析问题。
 
-
-### 7.1 本任务使用的完整 Prompt
-
-```text
-[PROMPT]
-任务：对照 Lab5 与 Lab6 代码，回答调度框架理解题，并绘制调度流程图。
-
-操作要求：
-1. 逐项解释 sched_class 成员的职责、调用时机和函数指针带来的策略切换能力。
-2. 比较 Lab5 的进程总表与 Lab6 的独立运行队列，解释链表和斜堆的用途。
-3. 从 kern_entry 和 kern_init 追踪到 sched_init、proc_init、clock_init 和 cpu_idle。
-4. 跟踪定时器事件、proc_tick 和 need_resched，以及 schedule 的入队、选择、
-   出队、idle 兜底和 proc_run。补充 yield、wait 和 exit 路径。
-5. 用一个前后实现不同的函数说明 Lab6 改动的必要性，并解释新增策略的接入方式。
-
-[RELY]
-- Lab5/Lab6 的 kern/schedule/sched.c 与 sched.h。
-- kern/init/init.c、kern/process/proc.c 和 switch.S、kern/trap/trap.c。
-- default_sched_class、stride_sched_class、run_queue 和 proc_struct。
-
-[GUARANTEE]
-- 分析与实际函数调用顺序一致。
-- 说明 RUNNABLE、current、候选队列及 idle 的关系。
-- 说明用户态返回前如何处理重调度，以及本地关中断的单核限定。
-
-[SPECIFICATION]
-Pre-Condition：框架已接入 PCB 初始化、时钟及两种调度类。
-Case 1（有候选）：可运行的当前任务按需入队，选中任务摘除，必要时切换。
-Case 2（无候选）：使用 idle 作为后备执行对象。
-Case 3（切换调度类）：替换 sched_init 中所选实现，保持通用调用流程。
-Post-Condition：报告包含接口表、Lab5 对照、流程图和切换说明。
-```
-
-### 7.2 调度类结构体分析
+### 7.1 调度类结构体分析
 
 `struct sched_class` 定义在 `kern/schedule/sched.h`，其中 `name` 是策略名称，其余下列成员是函数指针：
 
@@ -689,7 +622,7 @@ Post-Condition：报告包含接口表、Lab5 对照、流程图和切换说明�
 3. **便于扩展和切换**：新增算法只需新增一个 `sched_class` 实例并在 `sched_init()` 注册，不需要修改核心调度函数。
 4. **可选能力隔离**：`place_waking`、`put_prev`、`reweight` 为空时跳过，不需要无关策略实现额外逻辑。
 
-### 7.3 运行队列结构体分析
+### 7.2 运行队列结构体分析
 
 Lab5 的 `struct run_queue` 只需要支持 RR，核心字段是：
 
@@ -719,7 +652,7 @@ skew_heap_entry_t lab6_run_pool;    // Stride 斜堆节点
 - Stride 需要反复选择 `lab6_stride` 最小的进程，斜堆插入/删除/取最小为均摊 O(log n)，比每次扫描链表更符合优先队列的需求；
 - 所有调度类共用同一个 `struct run_queue` 定义，某个策略只初始化和使用自己需要的字段，其余字段闲置不影响正确性。
 
-### 7.4 调度器框架函数在 Lab6 中的变化
+### 7.3 调度器框架函数在 Lab6 中的变化
 
 #### `sched_init()`
 
@@ -753,7 +686,7 @@ Lab6 的 `schedule()` 增加 `put_prev` 结算钩子，并通过 `sched_class->e
 
 解耦的关键是：**核心框架只依赖 `struct sched_class` 接口和统一的 `struct run_queue` 字段，具体排序、记账和 tick 行为由调度类自行实现。**
 
-### 7.5 调度类初始化流程与 `default_sched_class`
+### 7.4 调度类初始化流程与 `default_sched_class`
 
 内核启动流程：
 
@@ -800,7 +733,7 @@ entry.S: kern_entry
 
 当前 Makefile 默认 `SCHED=stride`，因此不传 `SCHED` 时绑定的是 `stride_sched_class`；只有 `SCHED=rr` 构建时才会绑定 `default_sched_class`。
 
-### 7.6 完整进程调度流程与 `need_resched`
+### 7.5 完整进程调度流程与 `need_resched`
 
 ```text
 用户态进程运行
@@ -918,12 +851,6 @@ SJF 的目标是让短任务先完成，从而降低平均等待时间和平均�
 SJF 的局限也需要正视：它依赖长度估计，估计偏小会让长任务被误判为短任务，效果下降；如果短任务持续不断到达，长任务可能长期得不到执行，出现饥饿；此外本实验实现的是**非抢占 SJF**，如果长任务已经开始运行，后到的短任务仍然必须等长任务主动结束或让出 CPU，无法立即抢占。因此它更适合作业长度相对明确、批量提交、允许一定重排顺序的离线场景，而不适合要求严格到达顺序或交互响应的环境。
 
 如果把它放进真实操作系统，通常会看到两种改进方向：一是用指数平均等方法根据历史运行时间动态估计下一次 CPU burst，而不是完全依赖用户声明；二是采用抢占式最短剩余时间优先（SRT）或在调度中引入 aging，降低长任务饥饿的风险。本实验选择非抢占、用户声明 `job_hint` 的简化形式，主要是为了在 uCore 的调度框架内清楚观察“任务长度信息如何影响平均响应与周转”。
-
-### 8.4 补充验证 · 简化 CFS 的权重测试
-
-使用 `python3 tools/run_sched_tests.py priority cfs` 运行教学版 CFS。按权重 1 至 5，五个子进程的累计循环数分别为 `296000、556000、892000、1204000、1464000`。以第一个进程为基准，比例约为 `1.00 : 1.88 : 3.01 : 4.07 : 4.95`。程序输出 `sched result: 1 2 3 4 5`，内存回收检查通过。
-
-![图 6 简化 CFS 的权重测试与内存回收](image/06-challenge-cfs.png)
 
 ---
 
